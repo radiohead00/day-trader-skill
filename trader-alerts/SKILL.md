@@ -148,6 +148,55 @@ watched; with `add --opening-bell`, the bell rings at 9:30.
 It never places, cancels or changes an order, never claims a quote is
 live, and never predicts where a price is going.
 
+## KRX (KOSPI / KOSDAQ): stop, target and risk alerts
+
+`krx_alerts.py` is the Korean side. `alerts.py` is unchanged. KRX rules live in
+`trader/krx_alerts.json`, their state in `trader/state/krx_alerts.json`. Times are Seoul (KST).
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/krx_alerts.py" clock                       # KRX phase now
+python3 "${CLAUDE_SKILL_DIR}/krx_alerts.py" add --from-plan             # stop, target, near-stop, flat-by
+python3 "${CLAUDE_SKILL_DIR}/krx_alerts.py" add --from-plan --qty 53    # plus a loss-limit alert
+python3 "${CLAUDE_SKILL_DIR}/krx_alerts.py" add --symbol 005930 --stop 70100
+python3 "${CLAUDE_SKILL_DIR}/krx_alerts.py" add --symbol 035720 --exchange KOSDAQ --limit-near 2
+python3 "${CLAUDE_SKILL_DIR}/krx_alerts.py" add --phase FORCE_FLATTEN
+python3 "${CLAUDE_SKILL_DIR}/krx_alerts.py" check                       # exit 0 = something rang
+python3 "${CLAUDE_SKILL_DIR}/krx_alerts.py" check --no-send             # nothing leaves the machine
+python3 "${CLAUDE_SKILL_DIR}/krx_alerts.py" channels                    # which channels .env sets, masked
+python3 "${CLAUDE_SKILL_DIR}/krx_alerts.py" notify-test
+```
+
+**KIS has no bracket order for Korean stocks.** trader-broker `krx_broker.py place` sends the
+entry only. The stop-loss and the take-profit are NOT at the broker; these alerts are the only
+thing watching them. Run `add --from-plan` right after the entry is placed, and `check` every
+few minutes while the position is open. When a stop or target alert rings, the position is still
+open and nothing was sold. Say so. The exit is `krx_broker.py flatten --symbol <code>`, then
+trader-risk, then the user's yes. Never act for them.
+
+| type | rings when | again |
+| --- | --- | --- |
+| `stop` / `below` | price at or below `price` | after `reset`, or with `"rearm": true` |
+| `target` / `above` | price at or above `price` | same |
+| `near_stop` | price above `stop` by `ticks` ticks or fewer (default 3, counted across tick bands) | once a day |
+| `loss_limit` | net loss of `qty` shares from `entry`, fees and tax included, reaches `warn_pct` % (default 80) of `max_loss_per_trade_krw` | once a day |
+| `limit_near` | within `pct` % of the day's upper or lower price limit (+-30 % of the previous close), where VI and one-sided books make a stop fill badly | once a day a side |
+| `pct_move` | moved `pct` % from the previous close | once a day |
+| `phase` | the KRX phase reached `phase` (`LATE_NO_ENTRY` 14:50, `FORCE_FLATTEN` 15:15) | once a trading day |
+| `time` | the Seoul clock passed `at`; `"before_close": true` moves it with a late close (exam day: 15:15 rings at 16:15) | once a trading day |
+
+- **Ticks and won.** Levels are whole won on the KRX tick grid (`trader-budget/krx_utils.py`).
+  `add` snaps an off-tick level down and says so; `check` refuses a hand-edited off-tick rule.
+  Net losses come from `calc_krx_round_trip_cost`, never from mental math.
+- **Quotes.** Yahoo `005930.KS` / `035720.KQ`, free and about 20 minutes late, or
+  `--prices trader/prices.json`. A quote older than `quote_stale_minutes` (default 20) is flagged
+  in the alert. Never present a quote as live.
+- **Telegram and Discord.** In `.env` only, never in the chat: `TELEGRAM_BOT_TOKEN` and
+  `TELEGRAM_CHAT_ID`, and/or `DISCORD_WEBHOOK_URL` (a `https://discord.com/api/webhooks/...` URL).
+  `ALERTS_CHANNELS=telegram,discord` picks which. Messages are plain text; Discord never pings
+  anyone. A failed send is kept and retried at the next check, three tries at most. Tokens and
+  webhook URLs are never printed: `channels` shows `chat 9876*****` and `webhook ****wxyz`.
+  With no channel set, alerts show in the chat only.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.
