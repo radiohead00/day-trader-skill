@@ -191,6 +191,48 @@ oversold bounce).
 It never places, sizes or checks an order, never says which stock to buy,
 never calls data real time, and never promises that a setup works.
 
+## KRX (KOSPI / KOSDAQ)
+
+`krx_scan.py` is the Korean scan. It narrows the market to day-trading
+candidates; it does not look for chart setups. `scan.py` is unchanged.
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/krx_scan.py"                                  # KOSPI + KOSDAQ ranking
+python3 "${CLAUDE_SKILL_DIR}/krx_scan.py" --market KOSDAQ --min-value 5000000000
+python3 "${CLAUDE_SKILL_DIR}/krx_scan.py" --symbols 005930,000660 --now "2026-12-09 10:15"
+```
+
+1. **Candidates.** The KIS Open API ranking by trading value (거래금액순, the
+   top 30 of each market), or the six-digit codes you pass (`--symbols`,
+   `--watchlist`). Keys come from `.env` (`KIS_APP_KEY`, `KIS_APP_SECRET`;
+   `KIS_IS_PAPER=true` by default). Reading quotes places nothing. If the
+   ranking is not served on the virtual server, scan `--symbols`.
+2. **Out, always.** Administrative issues (관리종목), investment warning
+   (투자경고) and danger (투자위험), liquidation trading (정리매매), trading
+   halts (거래정지), SPACs (스팩), ETFs / ETNs, and preferred shares (unless
+   `--include-preferred`). The output counts each reason and names the codes.
+3. **Out when thin.** Price under 1,000 won (`--min-price`) or the session's
+   cumulative trading value under 100억 won (`--min-value`, or
+   `krx_scan_min_value` in the config). The value is so far today: at 09:10
+   it is a fraction of the day's, so say the time.
+4. **Kept, flagged CAUTION.** A VI in progress (변동성완화장치: a 2-minute
+   single-price auction after a sharp move; no entry until it ends, then scan
+   again), investment caution (투자주의), short-term overheated (단기과열),
+   investor alert (투자유의), 100 % margin, and a price within 2 % of the
+   day's +-30 % limit (상한가 / 하한가 근접). Say every flag to the user.
+   `--exclude-caution` drops them instead.
+5. **The clock.** The market phase from `trader-budget/krx_utils.py` heads
+   the output: before 09:00 and after the close the numbers are the last
+   session's; from 14:50 no new entries; from 15:15 flatten. Times are Seoul.
+6. **The watchlist.** Hits, most traded first, go to `trader/watchlist.json`
+   (`mode: krx_liquidity`; `hits[]` with `symbol` such as 005930, `name`,
+   `exchange`, `yahoo_symbol` such as 005930.KS, `price`, `change_pct`,
+   `trading_value`, `flags`) for `/trader-news` and `/trader-entry`.
+
+Same rules as the US scan: say how many were ranked, fetched, excluded and
+kept and at what time; a hit is a stock that passed a filter, not a buy; the
+user picks, Claude never does.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.
