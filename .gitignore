@@ -1,0 +1,6 @@
+
+# KRX Port Security & Local Runtime
+.env
+trader/*.json
+!trader/example_*.json
+__pycache__/
