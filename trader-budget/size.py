@@ -49,6 +49,25 @@ list of stocks by weight.
   6. whole shares  with --whole-shares or "fractional": false; needs prices
 
 Money that cannot be invested is reported as "left idle", never hidden.
+
+KRX (KOSPI / KOSDAQ): "market": "KRX" in the config (start from
+config.krx.example.json) and a KRX plan from trader-exit. Every amount is whole
+won; the math is in krx_utils.py next to this file:
+
+    shares = the smallest of
+      max loss       the most shares whose loss at the stop, plus the buy fee,
+                     the sell fee and the 0.20 % sell tax, stays within
+                     max_loss_per_trade_krw
+      position cap   budget x max_position_pct / entry
+      max order      max_order_krw / entry
+      cash           shares whose cost plus the buy fee fits in the budget
+                     minus the cash buffer (or the cash in trader/portfolio.json)
+
+It is always a limit buy at the entry rounded UP to its tick (or --limit PRICE).
+The stop and the target round DOWN to theirs. min_reward_risk is checked
+AFTER costs (the net R at the target). KIS has no bracket order for Korean
+stocks: the stop and the target are written as the order's legs and trader-broker
+and trader-alerts carry them. Weights mode is US only for now.
 """
 
 import argparse
@@ -88,8 +107,64 @@ FRESH_MINUTES = 15
 SETUP_WORDS = {"orb": "opening-range breakout", "flag": "flag", "bounce": "oversold bounce"}
 
 
+KRX_DEFAULTS = {
+    "market": "KRX",
+    "exchange": "KOSPI",
+    "budget": None,
+    "cash_buffer_pct": 10,
+    "max_position_pct": 75,
+    "max_order_krw": 4000000,
+    "min_order_krw": 10000,
+    "max_loss_per_trade_krw": 50000,
+    "max_daily_loss_krw": 150000,
+    "max_trades_per_day": 3,
+    "max_orders_per_day": 10,
+    "min_reward_risk": 1.0,
+    "require_stop": True,
+    "no_entries_before": "09:05",
+    "no_entries_after": "14:50",
+    "flat_by": "15:15",
+    "fee_rate": 0.00015,
+    "tax_rates": {},
+    "krx_holidays": [],
+    "broker": "kis",
+    "paper": True,
+    "blocked": [],
+    "allow_options": False,
+    "allow_margin": False,
+    "allow_short": False,
+}
+_KRX = []
+
+
 class SizeError(Exception):
     pass
+
+
+def krx():
+    """krx_utils.py in this folder: KRX ticks, costs and the Seoul clock (loaded once)."""
+    if not _KRX:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "krx_utils.py")
+        if not os.path.exists(path):
+            raise SizeError("KRX mode needs krx_utils.py next to size.py")
+        spec = importlib.util.spec_from_file_location("trader_krx_utils", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _KRX.append(mod)
+    return _KRX[0]
+
+
+def is_krx(cfg, plan=None):
+    """True for a KRX config. A KRX plan with a US config (or the reverse) is refused."""
+    cm = str((cfg or {}).get("market") or "US").upper()
+    pm = str((plan or {}).get("market") or cm).upper() if isinstance(plan, dict) else cm
+    if cm not in ("US", "KRX"):
+        raise SizeError("\"market\" in the config is US or KRX, not %r" % cm)
+    if pm != cm:
+        raise SizeError("the plan is for the %s market but your config is for %s: use a %s config "
+                        "(--config, e.g. config.krx.example.json for KRX)" % (pm, cm, pm))
+    return cm == "KRX"
 
 
 # ---------------------------------------------------------------- time (New York, no tz files)
@@ -168,9 +243,10 @@ def read_json(path, what):
 
 
 def load_config(path):
-    cfg = dict(DEFAULTS)
-    if path and os.path.exists(path):
-        cfg.update(read_json(path, "config"))
+    doc = read_json(path, "config") if path and os.path.exists(path) else {}
+    krx_cfg = isinstance(doc, dict) and str(doc.get("market") or "").upper() == "KRX"
+    cfg = dict(KRX_DEFAULTS if krx_cfg else DEFAULTS)
+    cfg.update(doc)
     return cfg
 
 
@@ -485,6 +561,245 @@ def plan_report(s, order, notes=()):
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- plan mode, KRX
+
+def _w(x):
+    """70700 -> "70,700"."""
+    return "{:,}".format(int(x))
+
+
+def wmoney(x):
+    return "%s won" % _w(x)
+
+
+def _int_won(x, what):
+    v = _f(x)
+    if v is None or v <= 0:
+        raise SizeError("the plan needs a positive %s in won (run trader-exit)" % what)
+    return v
+
+
+def size_trade_krx(plan, cfg, budget=None, limit=None, price=None, cash=None, today=None):
+    """Pure function: one KRX plan + your rules -> the sizing in whole won (a dict). qty may be 0."""
+    K = krx()
+    c = dict(KRX_DEFAULTS)
+    c.update(cfg or {})
+    if not isinstance(plan, dict):
+        raise SizeError("the plan is not a JSON object")
+    sym = str(plan.get("symbol") or "").strip().upper()
+    if not K.is_krx_code(sym):
+        raise SizeError("the plan's symbol %r is not a KRX code like 005930 (run trader-exit with --market KRX)"
+                        % plan.get("symbol"))
+    side = str(plan.get("side") or "buy").strip().lower()
+    if side != "buy":
+        raise SizeError("this pack sizes long (buy) day trades only; the plan says %r" % side)
+    if today and plan.get("date") and str(plan["date"]) != today:
+        raise SizeError("the plan is for %s and today is %s in Seoul: make a new plan with trader-exit"
+                        % (plan["date"], today))
+    exchange = str(plan.get("exchange") or c.get("exchange") or "KOSPI").upper()
+    fee = _f(c.get("fee_rate"))
+    if fee is None or not 0 <= fee < 0.01:
+        raise SizeError("fee_rate must be a fraction like 0.00015 (0.015 %%), got %r" % c.get("fee_rate"))
+    taxes = c.get("tax_rates") or {}
+    try:
+        K.tax_rate_for(exchange, taxes)
+    except ValueError as e:
+        raise SizeError(str(e))
+    entry_plan = _int_won(plan.get("entry"), "entry")
+    stop_raw, target_raw = _int_won(plan.get("stop"), "stop"), _int_won(plan.get("target"), "target")
+    blocked = {str(b).upper() for b in (c.get("blocked") or [])}
+    if sym in blocked:
+        raise SizeError("%s is on your blocked list" % sym)
+    budget = float(budget if budget is not None else (c.get("budget") or 0))
+    if budget <= 0:
+        raise SizeError("no budget: pass --budget or set \"budget\" (won) in trader/config.json")
+    budget = int(budget)
+    buf_pct = float(c.get("cash_buffer_pct") or 0)
+    if not 0 <= buf_pct < 100:
+        raise SizeError("cash_buffer_pct must be between 0 and 100")
+
+    notes = []
+    snap = K.snap_to_krx_tick
+    if limit is not None:
+        ref, ref_from = snap(limit, "buy"), "limit"
+        if ref != limit:
+            notes.append("Your limit %s is not on the KRX tick: rounded up to %s." % (_w(limit), _w(ref)))
+    elif price is not None and snap(price, "buy") > snap(entry_plan, "buy"):
+        ref, ref_from = snap(price, "buy"), "price"
+    else:
+        ref, ref_from = snap(entry_plan, "buy"), "plan"
+    stop, target = snap(stop_raw, "stop"), snap(target_raw, "target")
+    if stop != stop_raw or target != target_raw:
+        notes.append("The plan's stop / target %s / %s are not on the KRX tick: rounded down to %s / %s."
+                     % (_w(stop_raw), _w(target_raw), _w(stop), _w(target)))
+    if stop >= ref:
+        raise SizeError("the stop %s is not below the entry %s; a long trade needs its stop underneath"
+                        % (wmoney(stop), wmoney(ref)))
+    if target <= ref:
+        raise SizeError("the target %s is not above the entry %s: the move has already happened. "
+                        "Skip it or make a new plan with trader-exit" % (wmoney(target), wmoney(ref)))
+    risk = ref - stop
+    reward = target - ref
+
+    cash_buffer = int(math.floor(budget * buf_pct / 100.0 + EPS))
+    available = budget - cash_buffer
+    cash_note = "budget %s - %s buffer" % (_w(budget), _w(cash_buffer))
+    if cash is not None and int(cash) - cash_buffer < available:
+        available = int(cash) - cash_buffer
+        cash_note = "portfolio cash %s - %s buffer" % (_w(cash), _w(cash_buffer))
+    available = max(available, 0)
+
+    def fits_cash(won_avail):
+        q = won_avail // ref
+        while q > 0 and K.buy_cash_needed(ref, q, fee) > won_avail:
+            q -= 1
+        return q
+
+    limits = []
+    max_loss = _f(c.get("max_loss_per_trade_krw"))
+    if max_loss:
+        limits.append({"name": "max loss", "krw": int(max_loss), "per": risk,
+                       "shares": K.max_qty_for_loss(ref, stop, max_loss, exchange, fee, taxes),
+                       "how": "%s max loss / (%s a share + fees and tax)" % (wmoney(max_loss), wmoney(risk))})
+    cap_pct = _f(c.get("max_position_pct"))
+    if cap_pct:
+        cap = int(math.floor(budget * cap_pct / 100.0 + EPS))
+        limits.append({"name": "position cap", "krw": cap, "per": ref, "shares": cap // ref,
+                       "how": "%s%% of %s = %s / %s" % (_num(cap_pct), wmoney(budget), wmoney(cap), _w(ref))})
+    max_order = _f(c.get("max_order_krw"))
+    if max_order:
+        limits.append({"name": "max order", "krw": int(max_order), "per": ref, "shares": int(max_order) // ref,
+                       "how": "%s / %s" % (wmoney(max_order), _w(ref))})
+    limits.append({"name": "cash", "krw": available, "per": ref, "shares": fits_cash(available),
+                   "how": "%s = %s / (%s + fee)" % (cash_note, wmoney(available), _w(ref))})
+
+    qty = max(0, min(l["shares"] for l in limits))
+    bound = [l["name"] for l in limits if l["shares"] == qty]
+    for l in limits:
+        l["binds"] = l["name"] == bound[0]
+    gross_rr = round(reward / float(risk), 2)
+    rt = None
+    if qty > 0:
+        rt = K.calc_krx_round_trip_cost(ref, target, qty, exchange, fee, stop_price=stop, tax_rates=taxes)
+    refusal = None
+    min_rr = _f(c.get("min_reward_risk"))
+    if qty == 0:
+        if bound[0] == "max loss":
+            one = K.calc_krx_round_trip_cost(ref, stop, 1, exchange, fee, tax_rates=taxes)
+            refusal = ("one share loses %s at the stop (entry %s minus stop %s, plus fees and tax), more than your "
+                       "%s max loss per trade. No order. Skip this trade, or plan a closer stop with trader-exit."
+                       % (wmoney(-one["net_pnl"]), _w(ref), _w(stop), wmoney(max_loss)))
+        else:
+            refusal = ("one share of %s costs %s, more than your %s limit (%s). No order."
+                       % (sym, wmoney(ref), bound[0], [l for l in limits if l["name"] == bound[0]][0]["how"]))
+    elif min_rr and rt["net_r_multiple"] < min_rr - EPS:
+        refusal = ("reward:risk after costs is %.2f (%.2f before: target %s, entry %s, stop %s; fees and the "
+                   "%.2f %% sell tax take %s at the target), under your minimum %s, so trader-risk would block it. "
+                   "No order. Skip it, or plan a further target with trader-exit."
+                   % (rt["net_r_multiple"], gross_rr, _w(target), _w(ref), _w(stop), 100 * rt["tax_rate"],
+                      wmoney(rt["total_cost"]), _num(min_rr)))
+    elif qty * ref < float(c.get("min_order_krw") or 0):
+        refusal = ("%d share%s of %s is %s, under your %s minimum order. No order."
+                   % (qty, "" if qty == 1 else "s", sym, wmoney(qty * ref), wmoney(c["min_order_krw"])))
+    return {
+        "market": "KRX", "exchange": exchange, "currency": "KRW",
+        "symbol": sym, "side": "buy", "setup": plan.get("setup", ""), "date": plan.get("date"),
+        "entry_time": plan.get("entry_time", ""), "entry_plan": int(entry_plan),
+        "entry": ref, "entry_from": ref_from, "stop": stop, "target": target,
+        "risk_per_share": risk, "reward_risk": gross_rr,
+        "net_reward_risk": rt["net_r_multiple"] if rt else None,
+        "stop_label": plan.get("stop_label", ""), "target_label": plan.get("target_label", ""),
+        "budget": budget, "cash_buffer_pct": buf_pct, "cash_buffer": cash_buffer, "cash_available": available,
+        "max_loss_per_trade_krw": int(max_loss) if max_loss else None, "limits": limits, "qty": qty,
+        "bound_by": bound[0], "cost": qty * ref,
+        "buy_fee": rt["buy_fee"] if rt else 0,
+        "cash_needed": K.buy_cash_needed(ref, qty, fee) if qty else 0,
+        "gross_loss": qty * risk, "max_loss": rt["risk_krw"] if rt else 0,
+        "costs_at_stop": rt["stop_cost"] if rt else 0, "costs_at_target": rt["total_cost"] if rt else 0,
+        "net_pnl_at_target": rt["net_pnl"] if rt else 0,
+        "fee_rate": fee, "tax_rate": rt["tax_rate"] if rt else float(K.tax_rate_for(exchange, taxes)),
+        "flat_by": plan.get("flat_by") or c.get("flat_by"),
+        "order_type": "limit", "refusal": refusal, "notes": notes,
+    }
+
+
+def bracket_order_krx(s):
+    """The one proposed KRX order: a day limit buy with its stop and target legs, plus why and plan."""
+    if s["refusal"] or s["qty"] <= 0:
+        return None
+    setup = SETUP_WORDS.get(s["setup"], s["setup"] or "day trade")
+    bound = {"max loss": "%s max loss per trade" % wmoney(s["max_loss_per_trade_krw"] or 0),
+             "position cap": "position cap", "max order": "max order", "cash": "cash after the buffer"}[s["bound_by"]]
+    why = ("%s on %s: %d shares, bound by your %s (%d x %s = %s at the stop, %s with fees and tax)"
+           % (setup, s["symbol"], s["qty"], bound, s["qty"], _w(s["risk_per_share"]), wmoney(s["gross_loss"]),
+              wmoney(s["max_loss"])))
+    return {
+        "market": "KRX", "exchange": s["exchange"], "symbol": s["symbol"], "side": "buy",
+        "qty": str(int(s["qty"])), "type": "limit", "limit_price": str(s["entry"]), "time_in_force": "day",
+        "order_class": "bracket", "take_profit_limit_price": str(s["target"]),
+        "stop_loss_stop_price": str(s["stop"]),
+        "why": why,
+        "plan": {"entry": s["entry"], "stop": s["stop"], "target": s["target"], "currency": "KRW",
+                 "risk_per_share": s["risk_per_share"], "max_loss": s["max_loss"], "gross_loss": s["gross_loss"],
+                 "reward_risk": s["reward_risk"], "net_reward_risk": s["net_reward_risk"],
+                 "costs_at_stop": s["costs_at_stop"], "costs_at_target": s["costs_at_target"],
+                 "fee_rate": s["fee_rate"], "tax_rate": s["tax_rate"], "setup": s["setup"],
+                 "entry_time": s["entry_time"], "flat_by": s["flat_by"]},
+    }
+
+
+def plan_report_krx(s, order, notes=()):
+    lines = []
+    setup = SETUP_WORDS.get(s["setup"], s["setup"] or "setup")
+    lines.append("%s (%s) buy, %s, entry %s%s" % (s["symbol"], s["exchange"], setup, wmoney(s["entry_plan"]),
+                                                 (" at " + s["entry_time"] + " KST") if s["entry_time"] else ""))
+    lines.append("Stop %s%s. Target %s%s." % (wmoney(s["stop"]), (": " + s["stop_label"]) if s["stop_label"] else "",
+                                             wmoney(s["target"]),
+                                             (": " + s["target_label"]) if s["target_label"] else ""))
+    for n in list(notes) + list(s.get("notes") or []):
+        lines.append(n)
+    src = {"plan": "the plan's entry", "price": "the latest price, above the plan's entry",
+           "limit": "your limit price"}[s["entry_from"]]
+    lines.append("Limit buy at %s (%s). Risk %s a share (entry %s minus stop %s) before costs."
+                 % (wmoney(s["entry"]), src, wmoney(s["risk_per_share"]), _w(s["entry"]), _w(s["stop"])))
+    lines.append("Costs: %.3f %% broker fee each way and %.2f %% sell tax (%s), cut to the won."
+                 % (100 * s["fee_rate"], 100 * s["tax_rate"], s["exchange"]))
+    lines.append("")
+    lines.append("Limits (whole shares; the smallest one wins):")
+    for l in s["limits"]:
+        lines.append("  %-13s %-62s %5d shares%s" % (l["name"], l["how"], l["shares"],
+                                                      "  <- binds" if l["binds"] else ""))
+    lines.append("")
+    if order is None:
+        lines.append("No order: " + s["refusal"])
+        lines.append("Education and tooling, not financial advice.")
+        return "\n".join(lines)
+    lines.append("Size: %d shares of %s = %s at %s, plus a %s buy fee = %s from cash."
+                 % (s["qty"], s["symbol"], wmoney(s["cost"]), _w(s["entry"]), wmoney(s["buy_fee"]),
+                    wmoney(s["cash_needed"])))
+    lines.append("At the stop: %d x %s = %s, plus %s fees and tax = %s max loss."
+                 % (s["qty"], _w(s["risk_per_share"]), wmoney(s["gross_loss"]), wmoney(s["costs_at_stop"]),
+                    wmoney(s["max_loss"])))
+    lines.append("At the target: %s after %s fees and tax. Reward:risk %.2f before costs, %.2f after."
+                 % (wmoney(s["net_pnl_at_target"]), wmoney(s["costs_at_target"]), s["reward_risk"],
+                    s["net_reward_risk"]))
+    lines.append("A stop is an order, not a promise: in a fast market it can fill below %s." % wmoney(s["stop"]))
+    lines.append("")
+    lines.append("Proposed order (nothing has been placed):")
+    lines.append("  buy %s %s (%s), limit %s, day; stop-loss %s, take-profit %s"
+                 % (order["qty"], order["symbol"], order["exchange"], order["limit_price"],
+                    order["stop_loss_stop_price"], order["take_profit_limit_price"]))
+    lines.append("KIS has no bracket order for Korean stocks: trader-broker places the buy, and the stop and the "
+                 "target are carried by trader-alerts and trader-broker.")
+    if s["flat_by"]:
+        lines.append("Flat by %s KST: anything still open then gets closed (trader-alerts rings, "
+                     "trader-broker flatten)." % s["flat_by"])
+    lines.append("")
+    lines.append("Next: trader-risk checks it, then trader-broker asks you yes or no.")
+    lines.append("Education and tooling, not financial advice.")
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------- weights mode (v1)
 
 def normalise(rows, blocked=(), top=None):
@@ -753,7 +1068,8 @@ def write_orders(path, orders, cfg, source="", now_utc=None):
     d = os.path.dirname(path)
     if d:
         os.makedirs(d, exist_ok=True)
-    doc = {
+    doc = {"market": "KRX"} if str(cfg.get("market") or "").upper() == "KRX" else {}
+    doc.update({
         "created_by": "trader-budget",
         "created_at": utc_iso(now_utc),
         "status": "proposed",
@@ -762,7 +1078,7 @@ def write_orders(path, orders, cfg, source="", now_utc=None):
                  "and you say yes to it in the chat."),
         "source": source,
         "orders": orders,
-    }
+    })
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(doc, fh, indent=2)
@@ -772,7 +1088,58 @@ def write_orders(path, orders, cfg, source="", now_utc=None):
 
 # ---------------------------------------------------------------- main
 
+def run_plan_krx(a, cfg, plan):
+    K = krx()
+    try:
+        now = K.parse_now_kst(a.now)
+    except ValueError:
+        raise SizeError("--now wants a Seoul time like \"2026-12-09 09:21\" or ...Z (UTC)")
+    today = K.to_kst(now).date().isoformat()
+    limit = None
+    if a.limit is not None:
+        limit = _f(plan.get("entry")) if a.limit == "plan" else _f(a.limit)
+        if limit is None or limit <= 0:
+            raise SizeError("--limit wants a price in won, like --limit 70700")
+    sym = str(plan.get("symbol") or "").upper()
+    notes, price = [], None
+    ppath = a.prices or ("trader/prices.json" if os.path.exists("trader/prices.json") else None)
+    if ppath and limit is None and sym:
+        pdoc = read_json(ppath, "prices")
+        p, t, fresh = fresh_price(pdoc, sym, now)
+        if p is not None and fresh:
+            price = p
+            if K.snap_to_krx_tick(p, "buy") > K.snap_to_krx_tick(_f(plan.get("entry")) or 1, "buy"):
+                notes.append("%s last %s (as of %s KST) is above the plan's entry %s, so the risk is bigger: "
+                             "sized at %s." % (sym, _w(p), K.to_kst(t).strftime("%H:%M"), _w(plan.get("entry")),
+                                               _w(K.snap_to_krx_tick(p, "buy"))))
+        elif p is not None:
+            notes.append("%s in %s is %s: not used (older than %d minutes). Sized at the plan's entry."
+                         % (sym, ppath, ("from " + K.to_kst(t).strftime("%Y-%m-%d %H:%M") + " KST")
+                            if t else "undated", FRESH_MINUTES))
+    cash = None
+    if a.portfolio and os.path.exists(a.portfolio):
+        pf = read_json(a.portfolio, "portfolio")
+        cash = _f(pf.get("cash")) if isinstance(pf, dict) else None
+    try:
+        s = size_trade_krx(plan, cfg, a.budget, limit, price, cash, today)
+    except ValueError as e:
+        raise SizeError(str(e))
+    order = bracket_order_krx(s)
+    if order and a.write:
+        src = "trader/plan.json (%s %s %s)" % (s["symbol"], s["setup"] or "plan", s["date"] or today)
+        write_orders(a.write, [order], cfg, src, now)
+    if a.json:
+        print(json.dumps({"sizing": s, "orders": [order] if order else [], "notes": notes}, indent=2))
+    else:
+        print(plan_report_krx(s, order, notes))
+        if order and a.write:
+            print("Wrote 1 proposed order to %s" % a.write)
+    return 0 if order else 1
+
+
 def run_plan(a, cfg):
+    if is_krx(cfg, read_json(a.plan, "plan (run trader-exit first, or use --weights for a split)")):
+        return run_plan_krx(a, cfg, read_json(a.plan, "plan"))
     now = parse_now(a.now)
     today = to_eastern(now).date().isoformat()
     plan = read_json(a.plan, "plan (run trader-exit first, or use --weights for a split)")
@@ -868,6 +1235,8 @@ def main(argv=None):
     try:
         cfg = load_config(a.config)
         if a.weights or a.targets:
+            if str(cfg.get("market") or "").upper() == "KRX":
+                raise SizeError("weights mode is US only for now; KRX sizes one plan at a time")
             return run_weights(a, cfg)
         if a.top or a.whole_shares or a.cents:
             raise SizeError("--top, --whole-shares and --cents work with --weights or --targets")

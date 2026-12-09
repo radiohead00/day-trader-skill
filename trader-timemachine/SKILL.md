@@ -156,6 +156,26 @@ and never calls a result a sure thing. It never prints a P&L or a profit.
 It never uses a bar that has not closed yet, and never mixes today's bars
 into the pool.
 
+## KRX (KOSPI / KOSDAQ)
+
+A plan with `"market": "KRX"` (from `/trader-exit --market KRX`) replays on Yahoo's `005930.KS`
+(KOSPI) or `.KQ` (KOSDAQ) 5-minute bars, Seoul time. Or give the plan as flags with `--market KRX`.
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --write
+python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --market KRX --exchange KOSPI --symbol 005930 \
+    --entry 70700 --stop 70100 --target 71900 --entry-time 09:20
+```
+
+- A full session is the continuous market, 09:00 to 15:20: 76 bars. The 15:20 closing auction and
+  anything after are left out, and so are late sessions (the exam day, the year's first day).
+- Each replay ends at the plan's `flat_by` (15:15 by default); `--until` can be no later than 15:20.
+- The history replay rounds its stops and targets DOWN to the KRX tick. Longs only.
+- R here is before costs. Say so: the broker fees and the 0.20 % sell tax come off every trade, and
+  /trader-budget shows the net R.
+- KRX closures beyond the built-in 2026 calendar come from `"krx_holidays"` in `trader/config.json`
+  (`--config` for another file).
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.

@@ -34,6 +34,17 @@ or lose. On a 1:00 p.m. early close it moves up with the close (12:55).
 "min_reward_risk" in the config (default 1.0) only warns here; trader-risk
 enforces it.
 
+KRX (KOSPI / KOSDAQ): "market": "KRX" in trader/config.json (or --market KRX,
+or an entry.json from a KRX entry). Prices are whole won on the KRX tick
+grid (trader-budget/krx_utils.py): the entry rounds UP to its tick, the stop
+and the target round DOWN. Times are Seoul (KST), flat_by defaults to 15:15
+and moves with a late-open day (the exam day closes 16:30). --exchange
+KOSPI or KOSDAQ (default: the config's, else KOSPI) goes in the plan for the
+sell tax. Reward:risk here is before costs; trader-budget shows it after the
+broker fees and the 0.20 % sell tax.
+
+    python3 exit.py plan --market KRX --symbol 005930 --entry 70000 --or-high 69800 --or-low 68800
+
 A stop is a plan, not a guarantee: a gap or a fast market can fill past it.
 Exit codes: plan 0 = a plan, 1 = refused or an error. show 0 = a plan exists.
 """
@@ -93,8 +104,28 @@ CLOSE = datetime.time(16, 0)
 EARLY = datetime.time(13, 0)
 
 
+KRX_FLAT_BY = "15:15"
+_KRX = []
+
+
 class PlanError(Exception):
     pass
+
+
+def krx():
+    """trader-budget/krx_utils.py: KRX ticks, costs and the Seoul clock (loaded once)."""
+    if not _KRX:
+        import importlib.util
+        here = os.path.dirname(os.path.abspath(__file__))
+        path = os.path.join(os.path.dirname(here), "trader-budget", "krx_utils.py")
+        if not os.path.exists(path):
+            raise PlanError("KRX mode needs trader-budget/krx_utils.py next to this skill: copy every "
+                            "trader-* folder together")
+        spec = importlib.util.spec_from_file_location("trader_krx_utils", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _KRX.append(mod)
+    return _KRX[0]
 
 
 # ---------------------------------------------------------------- time
@@ -390,8 +421,10 @@ def read_text(path):
         return fh.read()
 
 
-def load_chart(sym, interval, day, offline=None):
-    ysym = sym.upper().replace(".", "-")
+def load_chart(sym, interval, day, offline=None, ysym=None):
+    """ysym: the Yahoo symbol when it differs from the ticker (KRX: 005930.KS, 035720.KQ)."""
+    named = ysym is not None
+    ysym = (ysym or sym.upper().replace(".", "-")).upper()
     if offline:
         path = offline
         if os.path.isdir(offline):
@@ -421,7 +454,7 @@ def load_chart(sym, interval, day, offline=None):
     r = res[0] or {}
     meta = r.get("meta") or {}
     if str(meta.get("symbol") or ysym).upper() != ysym:
-        raise PlanError("the chart file holds %s, not %s" % (meta.get("symbol"), sym))
+        raise PlanError("the chart file holds %s, not %s" % (meta.get("symbol"), ysym if named else sym))
     q = ((r.get("indicators") or {}).get("quote") or [{}])[0] or {}
 
     def at(key, i):
@@ -439,22 +472,24 @@ def load_chart(sym, interval, day, offline=None):
     return {"bars": bars, "data_time": meta.get("regularMarketTime")}
 
 
-def session_bars(chart, day, interval, upto_slot=None, now_utc=None):
-    """Closed, on-grid bars of one New York session, oldest first (the live tick is dropped)."""
+def session_bars(chart, day, interval, upto_slot=None, now_utc=None, tz=None, sess=None):
+    """Closed, on-grid bars of one New York session, oldest first (the live tick is dropped).
+    tz and sess swap in another market's clock and session (KRX: to_kst, krx_session)."""
+    tz = tz or to_eastern
     step = INTERVALS[interval]
-    s = session(day)
+    s = (sess or session)(day)
     if not s:
         return []
     open_dt = datetime.datetime.combine(day, s[0])
     close_dt = datetime.datetime.combine(day, s[1])
     if now_utc is None and chart.get("data_time"):
         now_utc = utc_of(chart["data_time"])
-    local = to_eastern(now_utc) if now_utc else None
+    local = tz(now_utc) if now_utc else None
     out = {}
     for b in chart["bars"]:
         if b["t"] % step:
             continue
-        et = to_eastern(utc_of(b["t"]))
+        et = tz(utc_of(b["t"]))
         if et.date() != day or not (open_dt <= et < close_dt):
             continue
         if local and et + datetime.timedelta(seconds=step) > local:
@@ -478,6 +513,253 @@ def atr_of(bars, n=ATR_BARS):
         prev = b["c"]
     use = trs[-n:]
     return sum(use) / len(use), len(use)
+
+
+# ---------------------------------------------------------------- KRX (won, ticks, Seoul time)
+
+def won(x):
+    return "{:,} won".format(int(D(x)))
+
+
+def raw_won(x):
+    """An unrounded won amount for the working: 69993, 70412.5 -> "69,993", "70,412.5"."""
+    d = D(x).normalize()
+    if d == d.to_integral_value():
+        return "{:,}".format(int(d))
+    return "{:,}".format(d.quantize(Decimal("0.01"))).rstrip("0").rstrip(".")
+
+
+def compute_krx(entry, stop_rule, stop_param, target_rule, target_param, or_high=None, or_low=None,
+                atr=None, atr_bars=None):
+    """compute() for KRX: whole won on the tick grid. The entry rounds up (a limit
+    buy), the stop and the target round down. Raises PlanError with the reason."""
+    K = krx()
+    raw_e = D(entry, "the entry")
+    if raw_e <= 0:
+        raise PlanError("the entry price must be above 0 won")
+    e = Decimal(K.snap_to_krx_tick(raw_e, "buy"))
+    entry_note = "" if e == raw_e else "entry %s won rounded up to %s on the %d won tick" % (
+        raw_won(raw_e), won(e), K.get_krx_tick_size(raw_e))
+    detail = ""
+    if stop_rule in ("or_mid", "or_low"):
+        if or_high is None or or_low is None:
+            raise PlanError("an %s stop needs the opening range (--or-high and --or-low)" % stop_rule.replace("_", "-"))
+        oh, ol = D(or_high), D(or_low)
+        if oh <= ol:
+            raise PlanError("the opening-range high %s must be above its low %s" % (won(oh), won(ol)))
+        if stop_rule == "or_mid":
+            raw = (oh + ol) / 2
+            label = "opening-range midpoint"
+            detail = "(%s + %s) / 2 = %s won" % (won(oh)[:-4], won(ol)[:-4], raw_won(raw))
+        else:
+            raw, label = ol, "opening-range low"
+    elif stop_rule == "price":
+        raw, label = stop_param, "your price"
+    elif stop_rule == "pct":
+        raw = e * (1 - stop_param / 100)
+        label = "%s%% under the entry" % num(stop_param)
+        detail = "%s x (1 - %s%%) = %s won" % (won(e), num(stop_param), raw_won(raw))
+    elif stop_rule == "atr":
+        if atr is None:
+            raise PlanError("an atr stop needs the session's bars")
+        a = D(round(atr, 4))
+        raw = e - stop_param * a
+        label = "%s x ATR(%d) under the entry" % (num(stop_param), atr_bars)
+        detail = "ATR %s won over the %d bars to the entry%s" % (
+            num(a.quantize(Decimal("0.01"))), atr_bars, " (fewer than 14 so far)" if atr_bars < ATR_BARS else "")
+    else:
+        raise PlanError("unknown stop rule %r" % stop_rule)
+    if raw < 1:
+        raise PlanError("the stop works out to %s won: pick a stop above 0 won" % num(raw))
+    stop = Decimal(K.snap_to_krx_tick(raw, "stop"))
+    if stop != raw:
+        detail = (detail + ", rounded down to the %d won tick" % K.get_krx_tick_size(raw) if detail
+                  else "%s won rounded down to the %d won tick" % (raw_won(raw), K.get_krx_tick_size(raw)))
+    if stop >= e:
+        raise PlanError("the stop %s (%s) is at or above the entry %s: a long's stop goes under the entry"
+                        % (won(stop), label, won(e)))
+    risk = e - stop
+    floor_risk = e * MIN_RISK_PCT / 100
+    if risk < floor_risk:
+        raise PlanError("the stop is %s under the entry, less than 0.05%% of the price (%s on %s): too tight to "
+                        "survive the spread, normal wiggle would stop you out. Widen it."
+                        % (won(risk), num(floor_risk.quantize(CENT, rounding=ROUND_HALF_UP)) + " won", won(e)))
+    if target_rule == "r":
+        t_raw = e + target_param * risk
+        t_label = r_label(target_param)
+    else:
+        t_raw = target_param
+        t_label = None
+    target = Decimal(K.snap_to_krx_tick(t_raw, "target"))
+    if target <= e:
+        raise PlanError("the target %s is at or below the entry %s (targets round down to the tick): a long's "
+                        "target goes above it" % (won(target), won(e)))
+    rr = ((target - e) / risk).quantize(CENT, rounding=ROUND_HALF_UP)
+    if t_label is None:
+        t_label = "your price (%sR)" % ratio(rr)
+    elif target != t_raw:
+        t_label += ", rounded down to the tick"
+    return {"entry": e, "entry_note": entry_note, "stop": stop, "stop_label": label, "stop_detail": detail,
+            "target": target, "target_r": target_param if target_rule == "r" else rr, "target_label": t_label,
+            "risk": risk, "reward_risk": rr}
+
+
+def parse_now_krx(text):
+    """--now -> naive UTC. A time without an offset is Seoul time; a bare HH:MM is today in Seoul."""
+    K = krx()
+    if not text:
+        return utc_now()
+    t = text.strip()
+    if re.match(r"^\d{1,2}:\d{2}$", t):
+        t = "%s %s" % (K.to_kst(utc_now()).date().isoformat(), t.zfill(5))
+    try:
+        return K.parse_now_kst(t)
+    except ValueError:
+        raise PlanError('--now wants a Seoul time like "2026-12-09 10:15" (or ...Z for UTC)')
+
+
+def resolve_flat_by_krx(day, explicit, cfg_doc, entry_time):
+    """(HH:MM, note) in Seoul time. The config's flat-by moves with a late session."""
+    K = krx()
+    t = parse_hhmm(explicit or cfg_doc.get("flat_by") or KRX_FLAT_BY, "--flat-by" if explicit else "flat_by")
+    s = K.krx_session(day, cfg_doc.get("krx_holidays") or ())
+    if s is None:
+        raise PlanError("KRX is closed on %s (%s): plan a trading day" % (
+            day.isoformat(), K.krx_trading_day(day, cfg_doc.get("krx_holidays") or ())[1]))
+    note = ""
+    at = datetime.datetime.combine(day, t)
+    close_dt = datetime.datetime.combine(day, s[1])
+    shift = close_dt - datetime.datetime.combine(day, K.CLOSE)
+    if shift and not explicit:
+        at += shift
+        t = at.time()
+        note = "moved with the %s session (%s to %s)" % (s[2], hm(s[0]), hm(s[1]))
+    if at >= close_dt:
+        raise PlanError("%s %s is at or after the %s KRX close on %s"
+                        % ("--flat-by" if explicit else "flat_by", hm(t), hm(s[1]), day))
+    if t <= s[0]:
+        raise PlanError("flat_by %s is at or before the %s KRX open" % (hm(t), hm(s[0])))
+    if entry_time and entry_time >= t:
+        raise PlanError("the entry at %s is at or after your flat-by %s: there is no time left to hold it"
+                        % (hm(entry_time), hm(t)))
+    return hm(t), note
+
+
+def build_plan_krx(a, now_utc, info, cfg_doc):
+    K = krx()
+    if not K.is_krx_code(info["symbol"]):
+        raise PlanError("%s is not a KRX code: use the six-character short code, like 005930" % info["symbol"])
+    exchange = str(a.exchange or info.get("exchange") or cfg_doc.get("exchange") or "KOSPI").upper()
+    if exchange not in ("KOSPI", "KOSDAQ", "KONEX"):
+        raise PlanError("--exchange is KOSPI, KOSDAQ or KONEX, not %r" % exchange)
+    holidays = cfg_doc.get("krx_holidays") or ()
+    try:
+        K.normalize_holidays(holidays)
+    except ValueError as e:
+        raise PlanError(str(e))
+    stop_text = a.stop
+    if not stop_text:
+        if info["setup"] != "orb":
+            raise PlanError("a %s setup has no opening-range stop to default to: give --stop price:X, pct:X or atr:K"
+                            % info["setup"])
+        stop_text = "or-mid"
+    stop_rule, stop_param = parse_stop(stop_text)
+    target_rule, target_param = parse_target(a.target or "2R")
+    if info["date"]:
+        try:
+            day = datetime.date.fromisoformat(str(info["date"]))
+        except ValueError:
+            raise PlanError("date wants YYYY-MM-DD, not %r" % info["date"])
+    else:
+        day = K.to_kst(now_utc).date()
+    entry_time = parse_clock(info["entry_time"], "the entry time") if info["entry_time"] else None
+    atr = atr_n = None
+    if stop_rule == "atr":
+        chart = load_chart(info["symbol"], info["interval"], day, a.offline, K.yahoo_symbol(info["symbol"], exchange))
+        def sess(d):
+            s = K.krx_session(d, holidays)
+            return s[:2] if s else None
+        bars = session_bars(chart, day, info["interval"], info["entry_bar"], parse_now_krx(a.now) if a.now else None,
+                            tz=K.to_kst, sess=sess)
+        if len(bars) < 3:
+            raise PlanError("an atr stop needs at least 3 closed %s bars of %s on %s by the entry; found %d"
+                            % (info["interval"], info["symbol"], day, len(bars)))
+        atr, atr_n = atr_of(bars)
+    c = compute_krx(info["entry"], stop_rule, stop_param, target_rule, target_param, info["or_high"], info["or_low"],
+                    atr, atr_n)
+    flat_by, flat_note = resolve_flat_by_krx(day, a.flat_by, cfg_doc, entry_time)
+    orr = None
+    if info["or_high"] is not None and info["or_low"] is not None:
+        orr = {"high": int(D(info["or_high"])), "low": int(D(info["or_low"])), "minutes": int(info["or_minutes"] or 15)}
+    plan = {"created_by": "trader-exit", "market": "KRX", "exchange": exchange, "currency": "KRW",
+            "symbol": info["symbol"], "side": "buy", "date": day.isoformat(),
+            "setup": info["setup"], "entry": int(c["entry"]), "entry_time": hm(entry_time) if entry_time else None,
+            "entry_bar": info["entry_bar"], "interval": info["interval"], "opening_range": orr,
+            "stop": int(c["stop"]), "stop_rule": stop_rule, "stop_label": c["stop_label"],
+            "target": int(c["target"]), "target_r": float(c["target_r"]), "target_label": c["target_label"],
+            "risk_per_share": int(c["risk"]), "reward_risk": float(c["reward_risk"]), "flat_by": flat_by,
+            "stop_detail": c["stop_detail"], "created_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), "note": NOTE}
+    if atr is not None:
+        plan["atr"] = round(atr, 4)
+        plan["atr_bars"] = atr_n
+    warnings = []
+    if c["entry_note"]:
+        warnings.append(c["entry_note"][0].upper() + c["entry_note"][1:] + ".")
+    if flat_note:
+        warnings.append("Flat-by %s: %s." % (flat_by, flat_note))
+    mrr = cfg_doc.get("min_reward_risk", DEFAULTS["min_reward_risk"])
+    try:
+        if mrr is not None and c["reward_risk"] < D(mrr):
+            warnings.append("Reward:risk %s is under your min_reward_risk %s in the config: trader-risk checks that."
+                            % (ratio(c["reward_risk"]), num(D(mrr))))
+    except PlanError:
+        pass
+    warnings.append("Reward:risk %s is before costs: the broker fees and the sell tax make it smaller; "
+                    "trader-budget shows it after them." % ratio(c["reward_risk"]))
+    today = K.to_kst(now_utc).date()
+    if day != today:
+        warnings.append("This plan is for %s, not today (%s)." % (day.isoformat(), today.isoformat()))
+    return plan, warnings
+
+
+def describe_krx(plan):
+    day = datetime.date.fromisoformat(plan["date"])
+    setup = {"orb": "opening-range breakout", "level": "close above a level"}.get(plan["setup"], plan["setup"])
+    e = D(plan["entry"])
+    risk = D(plan["risk_per_share"])
+    pct = (risk / e * 100).quantize(CENT, rounding=ROUND_HALF_UP)
+    when = ""
+    if plan.get("entry_time"):
+        when = " at %s" % plan["entry_time"]
+        if plan.get("entry_bar") is not None:
+            when += " (bar %d)" % plan["entry_bar"]
+    out = ["Exit plan: %s (%s) long, %s, %s on %s bars" % (
+        plan["symbol"], plan.get("exchange", "KOSPI"), day.strftime("%a %Y-%m-%d"), setup,
+        "5-minute" if plan.get("interval", "5m") == "5m" else "1-minute")]
+    out.append("  Entry         %s%s" % (won(plan["entry"]), when))
+    out.append("  Stop          %s  %s%s" % (won(plan["stop"]), plan["stop_label"],
+                                             (": " + plan["stop_detail"]) if plan.get("stop_detail") else ""))
+    out.append("  Target        %s  %s" % (won(plan["target"]), plan["target_label"]))
+    out.append("  Risk a share  %s (%s%% of the entry)" % (won(plan["risk_per_share"]), pct))
+    out.append("  Reward:risk   %s before costs" % ratio(plan["reward_risk"]))
+    out.append("  Flat by       %s KST, win or lose: no overnight hold" % plan["flat_by"])
+    out.append("Set before the entry. If price hits the stop, you are out; never move it further away.")
+    out.append(NOTE)
+    return out
+
+
+def market_of(a, cfg_doc, info=None):
+    m = str(getattr(a, "market", None) or (cfg_doc or {}).get("market") or (info or {}).get("market") or "US").upper()
+    if m not in ("US", "KRX"):
+        raise PlanError("market is US or KRX, not %r" % m)
+    return m
+
+
+def raw_config(path):
+    if path and os.path.exists(path):
+        doc = read_json(path, "config")
+        return doc if isinstance(doc, dict) else {}
+    return {}
 
 
 # ---------------------------------------------------------------- plan
@@ -554,7 +836,8 @@ def gather(a):
                 "interval": a.interval or doc.get("interval") or "5m",
                 "or_high": a.or_high if a.or_high is not None else orr.get("high"),
                 "or_low": a.or_low if a.or_low is not None else orr.get("low"),
-                "or_minutes": orr.get("minutes") or a.or_minutes, "source": path}
+                "or_minutes": orr.get("minutes") or a.or_minutes, "source": path,
+                "market": doc.get("market"), "exchange": doc.get("exchange")}
         if not info["symbol"] or info["entry"] is None:
             raise PlanError("%s has no symbol or price" % path)
     if info["interval"] not in INTERVALS:
@@ -562,8 +845,8 @@ def gather(a):
     return info
 
 
-def build_plan(a, now_utc):
-    info = gather(a)
+def build_plan(a, now_utc, info=None):
+    info = info or gather(a)
     cfg = read_config(a.config)
     stop_text = a.stop
     if not stop_text:
@@ -650,8 +933,17 @@ def describe(plan):
 
 
 def cmd_plan(a):
-    now = parse_now(a.now)
-    plan, warnings = build_plan(a, now)
+    info = gather(a)
+    cfg_doc = raw_config(a.config)
+    if market_of(a, cfg_doc, info) == "KRX":
+        now = parse_now_krx(a.now)
+        plan, warnings = build_plan_krx(a, now, info, cfg_doc)
+    else:
+        if a.exchange:
+            raise PlanError("--exchange is for KRX plans (--market KRX)")
+        now = parse_now(a.now)
+        plan, warnings = build_plan(a, now, info)
+    krx_plan = plan.get("market") == "KRX"
     if a.write:
         d = os.path.dirname(a.write)
         if d:
@@ -662,7 +954,7 @@ def cmd_plan(a):
     if a.json:
         print(json.dumps(dict(plan, warnings=warnings), indent=2))
         return 0
-    for line in describe(plan):
+    for line in (describe_krx(plan) if krx_plan else describe(plan)):
         print(line)
     for w in warnings:
         print("Note: " + w)
@@ -683,9 +975,15 @@ def cmd_show(a):
     if a.json:
         print(json.dumps(plan, indent=2))
         return 0
-    for line in describe(dict({"setup": "orb", "interval": "5m", "stop_label": "", "target_label": ""}, **plan)):
-        print(line)
-    today = to_eastern(parse_now(a.now)).date().isoformat()
+    full = dict({"setup": "orb", "interval": "5m", "stop_label": "", "target_label": ""}, **plan)
+    if plan.get("market") == "KRX":
+        for line in describe_krx(full):
+            print(line)
+        today = krx().to_kst(parse_now_krx(a.now)).date().isoformat()
+    else:
+        for line in describe(full):
+            print(line)
+        today = to_eastern(parse_now(a.now)).date().isoformat()
     if plan["date"] != today:
         print("Note: this plan is for %s, not today (%s)." % (plan["date"], today))
     return 0
@@ -716,6 +1014,10 @@ def main(argv=None):
     p.add_argument("--write", nargs="?", const="trader/plan.json", metavar="PATH",
                    help="save the plan (default trader/plan.json)")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--market", type=str.upper, choices=["US", "KRX"],
+                   help="US (default) or KRX; default: \"market\" in the config, else the entry's")
+    p.add_argument("--exchange", type=str.upper, choices=["KOSPI", "KOSDAQ", "KONEX"],
+                   help="KRX: the stock's market, for the sell tax (default: the config's, else KOSPI)")
     p = sub.add_parser("show", help="print the current plan")
     p.add_argument("--plan", default="trader/plan.json")
     p.add_argument("--now")

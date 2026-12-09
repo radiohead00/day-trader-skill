@@ -160,6 +160,31 @@ It never places an order, never edits an order to make it pass, never
 loosens a limit, never blocks a sell that only gets the user out, and never
 treats a PASS as the user's yes.
 
+## KRX (KOSPI / KOSDAQ)
+
+With `"market": "KRX"` in the config (`trader-budget/config.krx.example.json`) every amount is whole
+won, `--now` is Seoul time and the `*_krw` limits apply. On top of the checks above:
+
+| check | blocks |
+| --- | --- |
+| market | an order for the other market (a US order under a KRX config, or the reverse) |
+| asset | anything but a six-character KRX code (005930) |
+| format | KRX orders are limit or market with a whole-share qty: no notional, no stop orders |
+| tick | a limit, stop or target price off the KRX tick grid |
+| loss | the loss at the stop INCLUDES the buy fee, the sell fee and the sell tax; so does the daily loss |
+| reward:risk | net of those costs (the net R at the target) |
+| cash | the buy fee counts against the cash |
+| window | the KRX phase: entries only in ACTIVE_ENTRY (09:05 to 14:50); never PRE_MARKET, OPEN_NOISE (09:00 to 09:05), LATE_NO_ENTRY (14:50 to 15:15), FORCE_FLATTEN (15:15 to 15:30) or on a closed day |
+
+`no_entries_before` / `no_entries_after` can only narrow the window. A late session (the exam day,
+10:00 to 16:30; the first trading day of a year opens 10:00) moves every boundary. The
+pattern-day-trader check does not apply. The built-in holiday calendar covers 2026: when it warns about a year,
+add that year's KRX closures to `"krx_holidays"` in the config.
+
+The example passes at 09:21: 53 shares of 005930, max loss 40,349 won with fees and tax (limit
+50,000 won), reward:risk 1.36 after costs; cash after it 1,252,338 won. At 09:03 it is blocked
+(OPEN_NOISE), at 14:55 (LATE_NO_ENTRY), at 15:20 (FORCE_FLATTEN).
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.

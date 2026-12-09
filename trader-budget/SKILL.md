@@ -154,6 +154,35 @@ It never places, approves or schedules an order, never raises a limit on its
 own, never shrinks a stop to fit more shares, and never sizes options,
 margin or short positions.
 
+## KRX (KOSPI / KOSDAQ)
+
+Copy `config.krx.example.json` into `trader/config.json` (`"market": "KRX"`) and plan with
+`/trader-exit --market KRX`. A KRX plan with a US config, or the reverse, is refused.
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/size.py" --write                  # a day limit buy, whole won
+python3 "${CLAUDE_SKILL_DIR}/size.py" --limit 70700 --json
+```
+
+- Limits are in won: `max_loss_per_trade_krw` (50,000), `max_order_krw` (4,000,000), `min_order_krw`
+  (10,000), `max_daily_loss_krw` (150,000). Entries 09:05 to 14:50, flat by 15:15, Seoul time.
+- Costs come from `krx_utils.py` in this folder, each cut to the won: the broker fee each way
+  (`fee_rate`, 0.00015 by default) and the sell tax (`tax_rates`: KOSPI 0.20 % including the rural
+  special tax, KOSDAQ 0.20 %, from 2026). The max loss limit counts them: the most shares whose loss
+  at the stop PLUS the fees and the tax stays within it. The cash limit counts the buy fee.
+- `min_reward_risk` is checked after costs (the net R at the target). A tight 1R target can fail it:
+  on the example a 600 won risk and a 600 won reward is 0.57R after costs. Say that plainly.
+- It is always a limit buy at the entry rounded UP to its tick; the stop and the target round DOWN.
+  KIS has no bracket order for Korean stocks: the order carries the stop and the target as legs for
+  trader-broker and trader-alerts.
+- Weights mode is US only for now.
+- The example (5,000,000 won, 10 % buffer, 50,000 won max loss): 005930 at 70,700, stop 70,100,
+  target 71,900. Limits: max loss 65, position cap 53 (binds), max order 56, cash 63. 53 shares =
+  3,747,100 won plus a 562 won buy fee. At the stop: 31,800 won plus 8,549 won fees and tax = 40,349
+  won. At the target: 54,846 won after 8,754 won of costs. Reward:risk 2.00 before costs, 1.36 after.
+- Holidays: the built-in calendar covers 2026. Add each later year's KRX closures to `"krx_holidays"`
+  (a list of `"2027-01-01"` dates or `{"date", "name"}` objects) once KRX publishes them.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.

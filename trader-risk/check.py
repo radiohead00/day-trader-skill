@@ -54,6 +54,23 @@ What blocks an entry (on top):
   pdt           only with "pdt_guard": true: 3 day trades already in the last
                 5 business days (a 4th would trip the old pattern-day-trader rule)
 
+KRX (KOSPI / KOSDAQ), with "market": "KRX" in the config (config.krx.example.json
+in trader-budget): amounts are whole won and the *_krw limits apply. On top:
+
+  market        an order for the other market (a US order under a KRX config)
+  asset         not a six-character KRX code (005930)
+  format        KRX orders are limit or market, with a whole-share qty (no notional)
+  tick          a limit, stop or target price off the KRX tick grid
+  loss          the loss at the stop INCLUDES the buy fee, the sell fee and the
+                sell tax (trader-budget/krx_utils.py), so does the daily loss
+  reward:risk   net of those costs (the net R at the target)
+  cash          the buy fee counts against the cash
+  window        the KRX phase (Seoul time): entries only in ACTIVE_ENTRY, 09:05
+                to 14:50; never in PRE_MARKET, OPEN_NOISE, LATE_NO_ENTRY,
+                FORCE_FLATTEN or on a closed day (weekend, KRX holiday,
+                "krx_holidays" in the config); a late-open day moves it all
+  pdt           does not apply
+
 Exit code 0 when every order passes, 1 when any order is blocked.
 The verdicts go to trader/state/risk.json with a fingerprint of each order,
 so trader-broker only shows an order as ready if THIS exact order passed today.
@@ -78,7 +95,7 @@ DEFAULTS = {
 ALPACA_FIELDS = ("symbol", "side", "qty", "notional", "type", "time_in_force", "limit_price",
                  "stop_price", "trail_price", "trail_percent", "extended_hours", "client_order_id",
                  "order_class", "take_profit_limit_price", "stop_loss_stop_price",
-                 "stop_loss_limit_price", "advanced_instructions")
+                 "stop_loss_limit_price", "advanced_instructions", "market", "exchange")
 PRICE_FIELDS = ("qty", "notional", "limit_price", "stop_price", "take_profit_limit_price",
                 "stop_loss_stop_price", "stop_loss_limit_price")
 TYPES = {"market", "limit", "stop", "stop_limit", "trailing_stop"}
@@ -124,8 +141,97 @@ CLOSE = datetime.time(16, 0)
 EARLY = datetime.time(13, 0)
 
 
+KRX_DEFAULTS = {
+    "budget": None, "cash_buffer_pct": 10, "max_position_pct": 75, "max_order_krw": 4000000,
+    "min_order_krw": 10000, "max_loss_per_trade_krw": 50000, "max_daily_loss_krw": 150000,
+    "max_trades_per_day": 3, "max_orders_per_day": 10, "min_reward_risk": 1.0, "require_stop": True,
+    "no_entries_before": "09:05", "no_entries_after": "14:50", "flat_by": "15:15",
+    "fee_rate": 0.00015, "tax_rates": {}, "exchange": "KOSPI", "krx_holidays": [],
+    "paper": True, "blocked": [], "allow_options": False, "allow_margin": False, "allow_short": False,
+}
+KRX_LIMIT_KEYS = ("max_order", "min_order", "max_loss_per_trade", "max_daily_loss")
+KRX_TYPES = {"market", "limit"}
+_KRX = []
+
+
 class RiskError(Exception):
     pass
+
+
+def krx():
+    """trader-budget/krx_utils.py: KRX ticks, costs and the Seoul clock (loaded once)."""
+    if not _KRX:
+        import importlib.util
+        here = os.path.dirname(os.path.abspath(__file__))
+        path = os.path.join(os.path.dirname(here), "trader-budget", "krx_utils.py")
+        if not os.path.exists(path):
+            raise RiskError("KRX mode needs trader-budget/krx_utils.py next to this skill: copy every "
+                            "trader-* folder together")
+        spec = importlib.util.spec_from_file_location("trader_krx_utils", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _KRX.append(mod)
+    return _KRX[0]
+
+
+def is_krx_config(cfg):
+    m = str((cfg or {}).get("market") or "US").upper()
+    if m not in ("US", "KRX"):
+        raise RiskError("\"market\" in the config is US or KRX, not %r" % m)
+    return m == "KRX"
+
+
+def _w(x):
+    return "{:,}".format(int(round(float(x))))
+
+
+def wmoney(x):
+    return "%s won" % _w(x)
+
+
+def _plus(t, delta):
+    return (datetime.datetime.combine(datetime.date(2000, 1, 1), t) + delta).time()
+
+
+def window_check_krx(now_kst, c):
+    """Reasons a KRX entry cannot be placed now (Seoul time). The phase always applies;
+    no_entries_before / no_entries_after can only make the window narrower."""
+    K = krx()
+    before = hhmm(c.get("no_entries_before"), "no_entries_before")
+    after = hhmm(c.get("no_entries_after"), "no_entries_after")
+    holidays = c.get("krx_holidays") or ()
+    warns = []
+    d, t = now_kst.date(), now_kst.time().replace(second=0, microsecond=0)
+    if not K.calendar_covers(d.year, holidays):
+        warns.append("no KRX holidays for %d yet: the built-in list covers %s. Check krx.co.kr and add %d's "
+                     "closures to \"krx_holidays\" in trader/config.json"
+                     % (d.year, " and ".join(map(str, K.CALENDAR_YEARS)), d.year))
+    ph = K.check_krx_market_phase(now_kst, holidays)
+    stamp = now_kst.strftime("%a %Y-%m-%d %H:%M")
+    if not ph["trading_day"]:
+        return ["window: KRX is closed today (%s, %s KST)" % (ph["reason"], stamp)], warns
+    s = K.krx_session(d, holidays)
+    base = datetime.datetime.combine(d, K.OPEN)
+    open_shift = datetime.datetime.combine(d, s[0]) - base
+    close_shift = datetime.datetime.combine(d, s[1]) - datetime.datetime.combine(d, K.CLOSE)
+    if s[2] and (open_shift or close_shift):
+        if before is not None:
+            before = _plus(before, open_shift)
+        if after is not None:
+            after = _plus(after, close_shift)
+        warns.append("%s today (%s to %s KST): your entry window moves to %s to %s"
+                     % (s[2], s[0].strftime("%H:%M"), s[1].strftime("%H:%M"),
+                        before.strftime("%H:%M") if before else "the open", after.strftime("%H:%M") if after else
+                        "the close"))
+    if ph["phase"] != "ACTIVE_ENTRY":
+        return ["window: %s at %s KST: %s" % (ph["phase"], stamp, ph["reason"])], warns
+    if before is not None and t < before:
+        return ["window: no new entries before %s KST (it is %s)" % (before.strftime("%H:%M"),
+                                                                    t.strftime("%H:%M"))], warns
+    if after is not None and t > after:
+        return ["window: no new entries after %s KST (it is %s)" % (after.strftime("%H:%M"),
+                                                                   t.strftime("%H:%M"))], warns
+    return [], warns
 
 
 # ---------------------------------------------------------------- time (New York, no tz files)
@@ -322,7 +428,8 @@ def account(cfg, portfolio, prices):
         else:
             basis = sum(_f(l.get("cost")) or 0 for l in p.get("lots", []))
             values[t] = basis
-            warnings.append("no price for %s: valued at its cost basis %s" % (t, money(basis)))
+            fmt = wmoney if str(cfg.get("market") or "").upper() == "KRX" else money
+            warnings.append("no price for %s: valued at its cost basis %s" % (t, fmt(basis)))
     return {"cash": cash, "shares": shares, "values": values}, warnings
 
 
@@ -375,11 +482,27 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
 
     now          naive UTC (default: the real clock); its New York date is "today"
     price_times  {SYM: naive UTC time of that price}; None = every price counts as fresh"""
-    c = dict(DEFAULTS)
+    krx_mode = is_krx_config(cfg)
+    c = dict(KRX_DEFAULTS if krx_mode else DEFAULTS)
     c.update(cfg or {})
+    K = krx() if krx_mode else None
+    if krx_mode:
+        for base in KRX_LIMIT_KEYS:         # the *_krw limits, under the names the checks read
+            c[base + "_usd"] = c.get(base + "_krw")
+        c["pdt_guard"] = False
+        fee_rate = _f(c.get("fee_rate"))
+        if fee_rate is None or not 0 <= fee_rate < 0.01:
+            raise RiskError("fee_rate must be a fraction like 0.00015 (0.015 %%), got %r" % c.get("fee_rate"))
+        tax_rates = c.get("tax_rates") or {}
+        try:
+            K.normalize_holidays(c.get("krx_holidays"))
+        except ValueError as e:
+            raise RiskError(str(e))
+    M = wmoney if krx_mode else money
+    P = _w if krx_mode else _p
     prices = {str(k).upper(): float(v) for k, v in (prices or {}).items() if _f(v)}
     now_utc = now or parse_now(None)
-    now_et = to_eastern(now_utc)
+    now_et = K.to_kst(now_utc) if krx_mode else to_eastern(now_utc)
     today = today or now_et.date().isoformat()
     acct, top_warn = account(c, portfolio, prices)
     blocked = {str(b).upper() for b in c.get("blocked") or []}
@@ -395,7 +518,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         else:
             loss_today += ml
     placed_keys = {(str(r.get("symbol", "")).upper(), r.get("side")) for r in done_today}
-    win_reasons, win_warns = window_check(now_et, c)
+    win_reasons, win_warns = window_check_krx(now_et, c) if krx_mode else window_check(now_et, c)
     pdt_n, pdt_list = day_trades(state, today) if c.get("pdt_guard") else (0, [])
     seen = set()
     results = []
@@ -472,8 +595,38 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             warns.append("advanced order (%s): check every leg before you say yes"
                          % (oc or "advanced_instructions"))
 
+        # KRX: the market, whole shares, limit or market only, prices on the tick grid
+        order_market = str(o.get("market") or ("KRX" if krx_mode else "US")).strip().upper()
+        if order_market != ("KRX" if krx_mode else "US"):
+            reasons.append("market: this order is for %s but your config is for %s; check it with a %s config"
+                           % (order_market, "KRX" if krx_mode else "US", order_market))
+        exchange = str(o.get("exchange") or plan.get("exchange") or c.get("exchange") or "KOSPI").upper()
+        if krx_mode:
+            try:
+                K.tax_rate_for(exchange, tax_rates)
+            except ValueError:
+                reasons.append("format: exchange must be KOSPI, KOSDAQ or KONEX, got %r" % exchange)
+                exchange = "KOSPI"
+            if notional is not None:
+                reasons.append("format: KRX orders take a whole-share qty, not a notional (won) amount")
+            elif _f(qty) is not None and abs(_f(qty) - round(_f(qty))) > 1e-9:
+                reasons.append("format: KRX orders take whole shares only, got qty %r" % qty)
+            if typ in TYPES and typ not in KRX_TYPES:
+                reasons.append("format: KRX orders here are limit or market, not %s (the stop rides as the "
+                               "stop_loss_stop_price leg)" % typ)
+            for k in ("limit_price", "stop_price", "take_profit_limit_price", "stop_loss_stop_price",
+                      "stop_loss_limit_price"):
+                v = _f(o.get(k))
+                if v is not None and v > 0 and not K.is_on_tick(v):
+                    reasons.append("tick: %s %s is not on the KRX tick grid (%d won steps at that price)"
+                                   % (k, o.get(k), K.get_krx_tick_size(v)))
+
         # asset
-        if sym and OCC.match(sym.replace(" ", "")):
+        if krx_mode:
+            if sym and not K.is_krx_code(sym):
+                reasons.append("asset: %s is not a KRX code; this pack trades KOSPI / KOSDAQ stocks and ETFs by "
+                               "their six-character code, like 005930" % sym)
+        elif sym and OCC.match(sym.replace(" ", "")):
             if not c.get("allow_options"):
                 reasons.append("asset: %s is an option contract; options are off "
                                "(\"allow_options\": false)" % sym)
@@ -495,10 +648,10 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             cands = [(p, w) for p, w in ((plan_entry, "plan"), (live, "price")) if p]
             if cands:
                 ref, ref_from = max(cands, key=lambda x: x[0])
-                ref = _cent(ref)
+                ref = K.snap_to_krx_tick(ref, "buy") if krx_mode else _cent(ref)
                 if live and ref_from == "price" and plan_entry and live > plan_entry + CENT:
                     info.append("%s last %s is above the plan's entry %s: the risk is measured from %s"
-                                % (sym, _p(ref), _p(plan_entry), _p(ref)))
+                                % (sym, P(ref), P(plan_entry), P(ref)))
             elif sym in prices:
                 ref, ref_from = prices[sym], "stale price"
         if plan_entry and live is None and sym in prices and price_times is not None and typ == "market":
@@ -533,10 +686,10 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         if value is not None:
             if value < float(c.get("min_order_usd") or 0) - CENT:
                 later.append("size: %s is under your %s minimum order"
-                             % (money(value), money(c["min_order_usd"])))
+                             % (M(value), M(c["min_order_usd"])))
             if c.get("max_order_usd") and value > float(c["max_order_usd"]) + CENT:
                 later.append("size: %s is over your %s max order"
-                             % (money(value), money(c["max_order_usd"])))
+                             % (M(value), M(c["max_order_usd"])))
 
         # account effects, simulated in order
         cash = acct["cash"]
@@ -544,17 +697,19 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         buffer_usd = total * float(c.get("cash_buffer_pct") or 0) / 100.0
         if value is not None and side == "buy" and kind == "entry":
             after_cash = cash - value
+            if krx_mode and q:
+                after_cash = cash - K.buy_cash_needed(ref, int(round(q)), fee_rate)
             if after_cash < -CENT and not c.get("allow_margin"):
                 later.append("cash: needs %s but only %s cash; that would be margin (borrowed money)"
-                             % (money(value), money(cash)))
+                             % (M(value), M(cash)))
             elif after_cash < buffer_usd - CENT:
                 later.append("cash: leaves %s cash, under your %s%% buffer of %s"
-                             % (money(max(after_cash, 0)), _pct(c["cash_buffer_pct"]), money(buffer_usd)))
+                             % (M(max(after_cash, 0)), _pct(c["cash_buffer_pct"]), M(buffer_usd)))
             pos_after = held_value + value
             limit = total * float(c.get("max_position_pct") or 100) / 100.0
             if total > 0 and pos_after > limit + CENT:
                 later.append("position: %s would be %s, %.1f%% of the %s account, over your %s%% cap"
-                             % (sym, money(pos_after), 100.0 * pos_after / total, money(total),
+                             % (sym, M(pos_after), 100.0 * pos_after / total, M(total),
                                 _pct(c["max_position_pct"])))
         if side == "sell" and sym and kind == "entry":
             if q is not None:
@@ -576,10 +731,10 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             target = _f(o.get("take_profit_limit_price")) or _f(plan.get("target"))
             if leg_stop and plan_stop and abs(leg_stop - plan_stop) > CENT:
                 warns.append("the bracket stop %s differs from the plan's stop %s: the bracket's is the one "
-                             "the broker uses" % (_p(leg_stop), _p(plan_stop)))
+                             "the broker uses" % (P(leg_stop), P(plan_stop)))
             if stop and not leg_stop:
                 warns.append("the stop %s is in the plan only, not at the broker: set a stop alert "
-                             "(trader-alerts: alerts.py add --from-plan)" % _p(stop))
+                             "(trader-alerts: alerts.py add --from-plan)" % P(stop))
             if not stop:
                 if c.get("require_stop", True):
                     later.append("stop: no stop. Every entry needs one (\"require_stop\": true): a bracket "
@@ -589,26 +744,39 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             elif ref:
                 if (long and stop >= ref - CENT) or (not long and stop <= ref + CENT):
                     later.append("stop: the stop %s must be %s the entry %s for a %s"
-                                 % (_p(stop), "below" if long else "above", _p(ref), side))
+                                 % (P(stop), "below" if long else "above", P(ref), side))
                 else:
                     risk_c = int(round(abs(ref - stop) * 100))
                     risk_ps = risk_c / 100.0
                     shares = q if q is not None else ((value or 0) / ref)
                     max_loss = round(shares * risk_ps, 2)
+                    cost_note = ""
+                    if krx_mode and long and shares >= 1 and abs(shares - round(shares)) < 1e-9:
+                        rt = K.calc_krx_round_trip_cost(ref, stop, int(round(shares)), exchange, fee_rate,
+                                                        tax_rates=tax_rates)
+                        max_loss = float(-rt["net_pnl"])
+                        cost_note = " plus %s fees and tax" % M(rt["total_cost"])
                     cap = _f(c.get("max_loss_per_trade_usd"))
                     if cap and max_loss > cap + CENT:
-                        later.append("loss: %s shares x %s risk a share = %s at the stop, over your %s max loss "
-                                     "per trade" % (_num(shares), _p(risk_ps), money(max_loss), money(cap)))
+                        later.append("loss: %s shares x %s risk a share%s = %s at the stop, over your %s max loss "
+                                     "per trade" % (_num(shares), P(risk_ps), cost_note, M(max_loss), M(cap)))
                     min_rr = _f(c.get("min_reward_risk"))
                     if target:
                         if (long and target <= ref + CENT) or (not long and target >= ref - CENT):
                             later.append("target: the target %s must be %s the entry %s"
-                                         % (_p(target), "above" if long else "below", _p(ref)))
+                                         % (P(target), "above" if long else "below", P(ref)))
                         else:
                             rr = round(int(round(abs(target - ref) * 100)) / float(risk_c), 2)
+                            net = ""
+                            if krx_mode and long and shares >= 1 and abs(shares - round(shares)) < 1e-9:
+                                gross = rr
+                                rr = K.calc_krx_round_trip_cost(ref, target, int(round(shares)), exchange, fee_rate,
+                                                                stop_price=stop, tax_rates=tax_rates)["net_r_multiple"]
+                                rr = round(rr, 2)
+                                net = " after fees and tax (%.2f before)" % gross
                             if min_rr and rr < min_rr - 1e-9:
-                                later.append("reward:risk: %.2f (target %s, entry %s, stop %s) is under your "
-                                             "minimum %s" % (rr, _p(target), _p(ref), _p(stop), _num(min_rr)))
+                                later.append("reward:risk: %.2f%s (target %s, entry %s, stop %s) is under your "
+                                             "minimum %s" % (rr, net, P(target), P(ref), P(stop), _num(min_rr)))
                     elif min_rr:
                         later.append("reward:risk: no target to measure it against (min_reward_risk %s)"
                                      % _num(min_rr))
@@ -617,8 +785,8 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 used = loss_today + batch_loss
                 if used + max_loss > daily + CENT:
                     later.append("daily loss: %s already at risk today plus %s for this one = %s, over your %s "
-                                 "daily loss limit" % (money(used), money(max_loss), money(used + max_loss),
-                                                       money(daily)))
+                                 "daily loss limit" % (M(used), M(max_loss), M(used + max_loss),
+                                                       M(daily)))
             cap_t = int(c.get("max_trades_per_day") or 0)
             if cap_t and len(entries_today) + batch_entries >= cap_t:
                 later.append("trades: %d entries placed today plus %d passed earlier in this batch, your limit "
@@ -630,17 +798,17 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                              % (pdt_n, ", ".join(pdt_list)))
             if stop and ref and risk_ps:
                 info.append("entry %s (%s), stop %s, target %s: risk %s a share"
-                            % (_p(ref), REF_WORDS.get(ref_from, ref_from), _p(stop),
-                               _p(target) if target else "none", _p(risk_ps)))
+                            % (P(ref), REF_WORDS.get(ref_from, ref_from), P(stop),
+                               P(target) if target else "none", P(risk_ps)))
                 info.append("max loss %s%s, reward:risk %s%s"
-                            % (money(max_loss), (" (limit %s)" % money(c["max_loss_per_trade_usd"]))
+                            % (M(max_loss), (" (limit %s)" % M(c["max_loss_per_trade_usd"]))
                                if _f(c.get("max_loss_per_trade_usd")) else "",
                                ("%.2f" % rr) if rr is not None else "n/a",
                                (" (min %s)" % _num(c["min_reward_risk"])) if _f(c.get("min_reward_risk")) else ""))
             if daily or cap_t:
                 info.append("today before this: %d of %s trades, %s of %s daily loss"
                             % (len(entries_today) + batch_entries, cap_t or "unlimited",
-                               money(loss_today + batch_loss), money(daily) if daily else "no limit on"))
+                               M(loss_today + batch_loss), M(daily) if daily else "no limit on"))
 
         # duplicates and the daily order limit
         key = (sym, side)
@@ -668,6 +836,8 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             if side == "buy":
                 if value is not None:
                     acct["cash"] -= value
+                    if krx_mode and q:              # the buy fee leaves cash too
+                        acct["cash"] -= K.buy_cash_needed(ref, int(round(q)), fee_rate) - int(round(q)) * ref
                     acct["values"][sym] = acct["values"].get(sym, 0.0) + value
                 if q is not None:
                     acct["shares"][sym] = held + q
@@ -683,17 +853,18 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                     acct["shares"][sym] = held - value / ref
         results.append({
             "index": i, "symbol": sym, "side": side, "kind": kind,
-            "amount": money(_f(notional) or 0) if notional is not None else ("%s shares" % qty),
-            "value_usd": round(value, 2) if value is not None else None,
+            "amount": M(_f(notional) or 0) if notional is not None else ("%s shares" % qty),
+            ("value_krw" if krx_mode else "value_usd"): round(value, 2) if value is not None else None,
             "entry_ref": round(ref, 2) if ref else None, "entry_ref_from": ref_from,
             "stop": stop, "target": target, "risk_per_share": risk_ps, "max_loss": max_loss,
             "reward_risk": rr, "fingerprint": fingerprint(o), "verdict": verdict,
             "reasons": reasons, "warnings": warns, "info": info,
         })
 
-    return {
+    clock = {"market": "KRX", "now_seoul": now_et.strftime("%Y-%m-%d %H:%M")} if krx_mode else {
+        "now_new_york": now_et.strftime("%Y-%m-%d %H:%M")}
+    return dict(clock, **{
         "date": today,
-        "now_new_york": now_et.strftime("%Y-%m-%d %H:%M"),
         "paper": bool(c.get("paper", True)),
         "results": results,
         "pass": sum(1 for r in results if r["verdict"] == "PASS"),
@@ -702,7 +873,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         "cash_after": round(acct["cash"], 2),
         "today": {"orders_placed": count_today, "entries_placed": len(entries_today),
                   "loss_at_risk": round(loss_today, 2), "day_trades_5d": pdt_n if c.get("pdt_guard") else None},
-    }
+    })
 
 
 def _pct(x):
@@ -731,8 +902,10 @@ def report(res):
         for x in r["warnings"]:
             lines.append("        ~ " + x)
     lines.append("")
-    lines.append("%d passed, %d blocked at %s New York. Cash after the passed orders: %s (%s account)."
-                 % (res["pass"], res["block"], res["now_new_york"], money(res["cash_after"]),
+    krx_res = res.get("market") == "KRX"
+    lines.append("%d passed, %d blocked at %s %s. Cash after the passed orders: %s (%s account)."
+                 % (res["pass"], res["block"], res["now_seoul"] if krx_res else res["now_new_york"],
+                    "KST" if krx_res else "New York", (wmoney if krx_res else money)(res["cash_after"]),
                     "paper" if res["paper"] else "LIVE"))
     if res["block"]:
         lines.append("Blocked orders do not go to the broker. Fix the order or your rules, then check again.")
@@ -773,21 +946,28 @@ def main(argv=None):
                     help="your account; if missing, a fresh account funded with the budget")
     ap.add_argument("--prices", default="trader/prices.json")
     ap.add_argument("--state", default="trader/state/broker.json", help="what trader-broker placed today")
-    ap.add_argument("--now", help="pretend it is this New York time, e.g. \"2026-10-19 10:15\"")
-    ap.add_argument("--today", help="YYYY-MM-DD (default: today in New York)")
+    ap.add_argument("--now", help="pretend it is this New York time, e.g. \"2026-10-19 10:15\" "
+                                  "(Seoul time with a KRX config)")
+    ap.add_argument("--today", help="YYYY-MM-DD (default: today in New York, or Seoul for KRX)")
     ap.add_argument("--out", default="trader/state/risk.json", help="where the verdicts are recorded")
     ap.add_argument("--no-write", action="store_true", help="do not record the verdicts")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
-        now = parse_now(a.now)
+        cfg = read_json(a.config, "config", required=False) or {}
+        if is_krx_config(cfg):
+            try:
+                now = krx().parse_now_kst(a.now)
+            except ValueError:
+                raise RiskError("--now wants a Seoul time like \"2026-12-09 09:21\" or ...Z (UTC)")
+        else:
+            now = parse_now(a.now)
         if a.today and not re.match(r"^\d{4}-\d{2}-\d{2}$", a.today):
             raise RiskError("--today wants a date like 2026-10-19")
         doc = read_json(a.orders, "orders file (run trader-budget first)")
         orders = doc.get("orders", doc) if isinstance(doc, dict) else doc
         if not isinstance(orders, list) or not orders:
             raise RiskError("no orders in %s" % a.orders)
-        cfg = read_json(a.config, "config", required=False) or {}
         portfolio = read_json(a.portfolio, "portfolio", required=False)
         pdoc = read_json(a.prices, "prices", required=False) or {}
         prices, times = load_prices(pdoc)

@@ -120,6 +120,29 @@ sizes it: a $50 max loss per trade buys floor(50 / 5.86) = 8 shares.
 It never places an order, never sizes a position, never widens a stop to
 make a plan pass, and never calls a stop a guarantee.
 
+## KRX (KOSPI / KOSDAQ)
+
+Set `"market": "KRX"` in `trader/config.json` (start from
+`trader-budget/config.krx.example.json`), or pass `--market KRX`. An entry.json
+from a KRX entry carries it too.
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/exit.py" plan --market KRX --symbol 005930 --entry 70700 \
+    --or-high 70500 --or-low 69700 --time 09:20 --entry-bar 3 --write
+```
+
+- Symbols are the six-character KRX code (005930). `--exchange KOSPI` (default) or `KOSDAQ` goes into
+  the plan, for the sell tax and for Yahoo's `.KS` / `.KQ` bars.
+- Prices are whole won on the KRX tick grid (`trader-budget/krx_utils.py`): the entry rounds UP to its
+  tick, the stop and the target round DOWN. 70,700 x 0.99 = 69,993 becomes a 69,900 stop.
+- Times are Seoul (KST). `flat_by` defaults to 15:15 and moves with a late session (the exam day runs
+  10:00 to 16:30, so 16:15). A plan for a KRX holiday is refused; add closures the built-in calendar
+  does not know (2027 onward) to `"krx_holidays"` in the config.
+- Reward:risk here is before costs. Say so: the broker fees and the 0.20 % sell tax make it smaller,
+  and /trader-budget shows it after them.
+- The example: opening range 70,500 to 69,700, entry 70,700 at 09:20, stop 70,100 (the midpoint),
+  600 won a share, 2R target 71,900.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.
