@@ -97,6 +97,64 @@ ticker has no news, say so rather than padding the brief.
 - Never hammers a server: one request per feed per ticker, a pause between
   calls, and SEC's 10 requests a second limit stays far away.
 
+## KRX (KOSPI / KOSDAQ): OpenDART disclosures and Korean headlines
+
+`krx_news.py` is the Korean News Monitor. In Korea the filing that moves a
+stock is a DART disclosure (공시), so it leads; headlines come second.
+`news.py` is unchanged.
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/krx_news.py"                              # KRX codes in watchlist + plan + portfolio
+python3 "${CLAUDE_SKILL_DIR}/krx_news.py" --tickers 005930 035720 --days 3
+python3 "${CLAUDE_SKILL_DIR}/krx_news.py" --tickers 005930 --all --json
+python3 "${CLAUDE_SKILL_DIR}/krx_news.py" --no-headlines               # disclosures and moves only
+```
+
+1. **Disclosures (OpenDART `list.json`).** Every filing by the company or
+   the exchange in the last `--days` days (default 3). The six-digit code is
+   mapped to DART's eight-digit `corp_code` through `corpCode.xml` (cached 7
+   days), with the same client as `/trader-analyst` and `/trader-pelosi`
+   (`trader-analyst/dart.py`). Key: `DART_API_KEY`, else `OPENDART_API_KEY`,
+   from `.env`. The key is never printed: every URL and error has it masked.
+   With no key, disclosures are skipped with a note and headlines still run.
+2. **Each filing is classified by its report name.** Marked `!` (read it
+   before any trade): 단일판매·공급계약 (single sales or supply contract) and
+   its 해지 (cancellation), 유상증자 (rights offering), 전환사채 (CB) and
+   신주인수권부사채 (BW), 감자 (capital reduction), 최대주주변경 (change of the
+   largest shareholder), 거래정지 (trading halt) and 거래재개, 불성실공시법인
+   (unfaithful disclosure, also its 예고 notice), 관리종목 and 상장폐지 review,
+   조회공시 (the exchange asking about a rumour), 투자경고·위험, 횡령·배임,
+   회생·부도, and 잠정실적 (preliminary results). Tagged but not marked:
+   무상증자, EB, 리픽싱 (conversion price reset), conversions, mergers and
+   splits, buybacks, dividends, insider and 5 % reports (`/trader-pelosi`
+   reads those), periodic reports, IR. `[기재정정]` means a correction:
+   compare it with the original. A filing by 유가증권시장본부 or 코스닥시장본부
+   is the exchange acting on the stock.
+3. **Dilution is computed, never guessed.** For 유상증자, CB and BW the
+   structured APIs (`piicDecsn.json`, `cvbdIsDecsn.json`, `bdwtIsDecsn.json`)
+   give the new shares and the share count; the script works out the
+   dilution percent (Decimal, half up) and prints the conversion or
+   exercise price and the first date the bonds can turn into shares. Quote
+   those numbers; never redo them in the brief. `--no-details` skips them.
+4. **Headlines** come from Google News in Korean, searched by the company's
+   DART name, tagged by Korean keywords (실적, 목표주가, 수주, 유상증자, CB,
+   거래정지, VI, 금리...). A headline naming another watched company counts
+   for it too; one story with two links shows once.
+5. **The move.** Yahoo's chart for `005930.KS` / `035720.KQ` in whole won
+   against yesterday's close: MOVING at 3 % (`--move-pct`), NEAR UPPER or
+   LOWER LIMIT at 28 % or more (the daily limit is +-30 %). The exchange
+   comes from the scanner's watchlist, the `.KS` / `.KQ` suffix, DART's
+   `corp_cls`, or `--exchange`.
+6. **Times are Seoul (KST).** OpenDART gives the filing date, not the time:
+   say "filed on 2026-12-09", never a time. State goes to
+   `trader/state/krx-news.json` (30 days), so an item shows once. Exit code
+   1 means nothing new.
+
+The rules above still hold: filings beat headlines, every item is read
+before it is reported, and nothing here predicts the next move. A halt, an
+unfaithful-disclosure notice or a fresh CB inside the trade is a reason to
+say so before `/trader-entry` and `/trader-exit`, never a reason to trade.
+
 ## Safety
 
 Education and tooling, not financial advice. This skill only reads and
