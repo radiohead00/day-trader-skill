@@ -132,6 +132,54 @@ is `/trader-exit`), never moves the level after the fact, and never counts a
 bar that has not closed. It never runs `/trader-broker` from a background
 watch: nobody is there to say yes.
 
+## KRX (KOSPI / KOSDAQ)
+
+`krx_entry.py` is the Korean Entry Timer: the same rule (the first completed
+bar that CLOSES above the range high or your level, long only, never an
+order) on the Seoul session. `entry.py` is unchanged.
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/krx_entry.py" check 005930                       # 15-minute range, 5-minute bars
+python3 "${CLAUDE_SKILL_DIR}/krx_entry.py" check 005930 --write               # also save trader/entry.json
+python3 "${CLAUDE_SKILL_DIR}/krx_entry.py" check 035720 --exchange KOSDAQ --setup level --level 52000
+python3 "${CLAUDE_SKILL_DIR}/krx_entry.py" check 005930 --now "2026-12-09 09:35" --offline DIR
+python3 "${CLAUDE_SKILL_DIR}/krx_entry.py" watchlist                          # the KRX scanner's hits
+```
+
+1. **The clock (Seoul time, from `trader-budget/krx_utils.py`).** The
+   08:30-09:00 opening auction (동시호가) has no bars. **09:00-09:05 is the
+   open's noise:** those bars build the opening range but never trigger; a
+   trigger bar must START at 09:05 or later. **No new entries from 14:50:**
+   the trigger bar must CLOSE before 14:50, so the 14:45 five-minute bar
+   (it closes at 14:50) is already too late. 15:15 is flatten time, and the
+   15:20-15:30 closing auction bars are dropped. On a late-open day (the
+   first trading day of the year opens 10:00; the exam day runs 10:00-16:30)
+   every time moves with the open or the close. `no_entries_before` and
+   `no_entries_after` in the config can narrow this window, never widen it.
+2. **The opening range** is the 09:00, 09:05 and 09:10 bars (fifteen
+   1-minute bars with `--interval 1m`). The 09:00 bar carries the opening
+   auction's volume, so `--min-volume-x 1.0` is already strict.
+3. **Prices are whole won on the KRX tick.** The trigger's price is its close
+   snapped UP to the tick (`snap_to_krx_tick(.., "buy")`), the rule
+   trader-budget and trader-exit use for a limit buy. The stop and the
+   target round DOWN, and that is `/trader-exit`'s job, not this one's.
+4. **Say whether it can still be acted on.** `actionable` is true only when
+   the trigger bar just closed and the market phase is ACTIVE_ENTRY. A
+   trigger seen after 14:50 is a record of the day: tell the user not to
+   enter on it. A trigger more than a bar old is a late entry, a different
+   trade.
+5. **Scanner flags carry over.** `watchlist` reads `trader/watchlist.json`
+   from `krx_scan.py` and repeats each CAUTION flag. A VI (변동성완화장치)
+   means a 2-minute auction may be running: no entry until it ends.
+6. **The hand-off.** `--write` saves `trader/entry.json` with `market: KRX`,
+   `exchange`, the KST time, the bar and the price in won, for
+   `exit.py plan --from trader/entry.json`.
+
+Data is Yahoo's free chart for `005930.KS` / `035720.KQ`: unofficial, it can
+lag, and it does not show a VI or a halt, so check `/trader-scanner` first.
+To wait for a trigger, run `krx_entry.py check CODE --write` on a `/loop`
+every 5 minutes; never from a loop that could reach `/trader-broker`.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.
