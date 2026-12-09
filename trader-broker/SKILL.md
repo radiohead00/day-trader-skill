@@ -200,6 +200,74 @@ buttons: Allow once, Deny. Allow once sends it to the paper account. The
 - Never calls `close_all_positions`, `cancel_all_orders`, option or crypto order tools on its own.
 - Never promises a fill price: a market order and a stop fill at whatever the market gives.
 
+## KRX (KOSPI / KOSDAQ): KIS Open API
+
+`krx_broker.py` is the Korean Order Executor, on the KIS Open API (한국투자증권). `ticket.py` is
+unchanged. Both write the same `trader/state/broker.json`, with the same fingerprint, so trader-risk
+counts a KRX entry's max loss (fees and tax included) toward the daily limit.
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/krx_broker.py" show                          # every KRX ticket, READY or not
+python3 "${CLAUDE_SKILL_DIR}/krx_broker.py" approve --index 1 --reply "<the user's reply, word for word>"
+python3 "${CLAUDE_SKILL_DIR}/krx_broker.py" place --index 1 --dry-run    # the exact request, nothing sent
+python3 "${CLAUDE_SKILL_DIR}/krx_broker.py" place --index 1
+python3 "${CLAUDE_SKILL_DIR}/krx_broker.py" revise --odno 0000117057 --price 70500 --reply "yes 70500"
+python3 "${CLAUDE_SKILL_DIR}/krx_broker.py" cancel --odno 0000117057 --reply "yes"
+python3 "${CLAUDE_SKILL_DIR}/krx_broker.py" balance                       # read only: holdings and cash
+python3 "${CLAUDE_SKILL_DIR}/krx_broker.py" flatten --symbol 005930       # sellable qty from the balance
+python3 "${CLAUDE_SKILL_DIR}/krx_broker.py" fill --symbol 005930 --side buy --qty 53 --price 70700
+```
+
+**Paper first (모의투자).** The default is KIS virtual trading (`openapivts...:29443`, tr_id `V...`).
+Live (실전투자, `openapi...:9443`, tr_id `T...`) needs two switches the user sets themselves:
+`"paper": false` in `trader/config.json` AND `KIS_IS_PAPER=false` in `.env`. If the two disagree,
+nothing is sent. On a live account each order also needs the user to type the phrase the ticket shows,
+`LIVE 005930 53` (revise: `LIVE REVISE <odno>`, cancel: `LIVE CANCEL <odno>`), passed as
+`--confirm-live`. Never type that phrase for the user, and never flip either switch.
+
+**The gates for `place`, every time, for one order:**
+
+1. trader-risk passed this exact order today, and still does when `place` runs.
+2. The user's explicit yes for this one order is recorded (`approve`). Only a reply that starts with
+   "yes", "y", "네" or "예" counts. `approve` refuses "sure", "ok", "좋아", "응", a question, "yes to
+   all", "네 전부", a yes with a doubt in it ("네 근데 잠깐"), and a yes that names another code or
+   another amount. A yes on paper does not carry over to live.
+3. Claude Code asks again before running the command. Put these in `.claude/settings.json` under
+   `"permissions": {"ask": [...]}` (with the path your install uses), never under `allow`:
+   `Bash(python3 trader-broker/krx_broker.py place:*)`, `Bash(python3 trader-broker/krx_broker.py revise:*)`,
+   `Bash(python3 trader-broker/krx_broker.py cancel:*)`.
+
+At send time `place` also checks:
+- **The order is a valid KRX order.** A six-character code. A limit or market day order. Whole
+  shares. No notional.
+- **The prices are on the KRX tick grid.** That covers the limit, the stop and the target
+  (`trader-budget/krx_utils.py`: 1 / 5 / 10 / 50 / 100 / 500 / 1,000 won). An off-tick order is
+  refused, never silently changed: the yes was for those numbers.
+- **The KRX clock allows it.** A buy goes only in ACTIVE_ENTRY (09:05 to 14:50 KST). A sell goes
+  any time the market is open. Nothing goes on a closed day.
+
+**The KIS calls.** `order-cash` (매수 `VTTC0012U` / `TTTC0012U`, 매도 `VTTC0011U` / `TTTC0011U`,
+ORD_DVSN 00 limit, 01 market with ORD_UNPR "0", routed to KRX). `order-rvsecncl` (`VTTC0013U` /
+`TTTC0013U`, 01 revise, 02 cancel). `inquire-balance` (`VTTC8434R` / `TTTC8434R`, read only).
+- **The bracket stays home.** KIS has no bracket order for Korean stocks, so `place` sends the
+  entry only. The stop-loss and the take-profit stay in the plan. Set them in trader-alerts right
+  after the entry is placed. The exit is a `flatten` ticket that goes through trader-risk and a
+  new yes.
+- **Revise and cancel.** A revise snaps the new price to the tick (a buy rounds up, a sell
+  rounds down) and shows the rounded price before the yes. It can keep or cut the qty, never raise
+  it. It refuses a higher buy price or one at or under the stop: that is a new order for
+  trader-risk.
+- **Refusals and lost replies.** A KIS refusal (`rt_cd` not 0) is recorded as failed and never
+  retried. A network error is recorded as unknown: run `balance` and check open orders in the KIS
+  app before anything else. Never resend on a guess.
+- **Flatten.** By `flat_by` (15:15 KST), `flatten` writes a market sell for the sellable qty
+  (`ord_psbl_qty`) to `trader/orders.json`. Then trader-risk, then `show`, then the user's yes.
+
+**Keys.** `KIS_APP_KEY`, `KIS_APP_SECRET`, `KIS_ACCOUNT_NO` (like 12345678-01) and `KIS_IS_PAPER`
+come from `.env` only. Paper and live keys are different keys from KIS. They are never printed. The
+account shows as `1234****-01`. KIS allows one new token a minute. The token is kept in memory only,
+never written to disk.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.
