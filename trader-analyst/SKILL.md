@@ -10,7 +10,9 @@ description: >-
   user says "how did Tesla's earnings look", "analyze the earnings", "what
   changed this quarter", "is revenue growing", "check the 10-Q", "compare
   margins", "sum up the call", "does it report this week", or before trading
-  a stock around its earnings.
+  a stock around its earnings. For KOSPI / KOSDAQ companies it reads
+  OpenDART periodic reports (consolidated first, separate as fallback) with
+  YoY, QoQ and a derived fourth quarter: "삼성전자 실적", "분기 실적 분석".
 argument-hint: "[tickers]"
 ---
 
@@ -115,6 +117,51 @@ so the summary read that 10-Q directly.
   cannot derive.
 - Never calls SEC without the User-Agent, and stays well under 10 requests a
   second.
+
+## KRX (KOSPI / KOSDAQ): OpenDART
+
+Korean companies file with the FSS, not the SEC. `krx_facts.py` reads their
+periodic reports from OpenDART; `dart.py` next to it is the shared client
+(trader-pelosi uses it too).
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/krx_facts.py" 005930
+python3 "${CLAUDE_SKILL_DIR}/krx_facts.py" 005930 000660 --quarters 8 --years 3 --json
+```
+
+- **The key.** `DART_API_KEY` in `.env`, else `OPENDART_API_KEY` (a free key
+  from opendart.fss.or.kr). It refuses to call without one, never prints the
+  key, and takes `crtfc_key` out of every URL it shows. Never ask the user to
+  paste the key into the chat.
+- **Six digits to eight.** OpenDART names a company by its 8-digit corp_code.
+  `corpCode.xml` maps the 6-digit KRX code (005930) to it (00126380); the
+  file is cached in `trader/state/dart-corpcode.zip` for 7 days.
+- **Which reports.** `list.json` with `pblntf_ty=A` (periodic reports, final
+  versions only), then `fnlttSinglAcntAll.json` for each one: reprt_code
+  11013 (Q1), 11012 (half year), 11014 (Q3), 11011 (annual).
+- **Consolidated first.** CFS (연결) is read first; a company without
+  subsidiaries has only OFS (별도), and the tool falls back to it and says so.
+  Growth between a CFS quarter and an OFS quarter is left blank: never compare
+  them. `--fs OFS` reads the separate statements only.
+- **The fourth quarter is derived.** No Q4 report exists: Q4 = the annual
+  report's year minus the Q3 report's nine-month cumulative, marked
+  "derived". Derived EPS is approximate.
+- **Growth.** Revenue, operating income, net income and basic EPS, YoY (same
+  quarter a year earlier) and QoQ, in Python, rounded half up to 0.1 %. A
+  change of sign is a label, not a percentage: turned to profit (흑자전환),
+  turned to loss (적자전환), loss continued (적자지속). Amounts print in 억 won
+  (100 million won), EPS in won.
+- **What it does not read.** Preliminary results (영업(잠정)실적, a fair
+  disclosure) usually come weeks before the quarterly report. The quarterly
+  report is due 45 days after the quarter, the annual one 90 days after the
+  year. If a preliminary release is newer than the last report, say so and
+  read it on dart.fss.or.kr; do not mix its numbers into the table.
+- A December fiscal year is assumed (almost every KRX company); for another
+  year end the tool prints a NOTE.
+
+Report the same way as for US stocks: one line on the quarter, one on margins,
+one on anything unusual (a derived Q4, a fallback to OFS, a turn to loss), and
+the DART link. Filed numbers only: never call a stock cheap or a buy.
 
 ## Safety
 

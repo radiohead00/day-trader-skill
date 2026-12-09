@@ -10,7 +10,10 @@ description: >-
   are covered by a documented manual route. Use when the user says "what is
   Pelosi buying", "track Nancy Pelosi", "Congress trades", "politician stock
   trades", "did any congressman buy X", "alert me when Pelosi files", or
-  "run the Pelosi skill".
+  "run the Pelosi skill". For KOSPI / KOSDAQ stocks it tracks foreign and
+  institutional net buying (streaks, surges) and OpenDART executive, major
+  holder and 5 % reports: "외국인 순매수", "기관 수급", "임원 지분 변동",
+  "대량보유 공시".
 argument-hint: "[member name] [--read]"
 ---
 
@@ -141,6 +144,48 @@ does not click it or automate it. The route:
 - Never places an order, and never copies options trades.
 - Never automates the Senate agreement or any login.
 
+## KRX (KOSPI / KOSDAQ): insiders and big money
+
+Korea has no STOCK Act filings to read, so the KRX side of this skill tracks
+the two public signals closest to it: what foreigners and institutions bought
+and sold yesterday, and what executives, major holders and 5 % holders
+reported to DART. The folder keeps its name.
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/krx_flow.py" flow 005930 000660
+python3 "${CLAUDE_SKILL_DIR}/krx_flow.py" insiders 005930 --since 2026-11-01
+python3 "${CLAUDE_SKILL_DIR}/krx_flow.py" insiders 005930 --new      # alerts once per report
+```
+
+- **flow** reads KIS Open API investor flow (투자자별 매매동향, the last 30
+  sessions) with `KIS_APP_KEY` and `KIS_APP_SECRET` from `.env`
+  (`KIS_IS_PAPER=true`, the default, uses the virtual trading server; reading
+  flow places nothing). For foreigners (외국인) and institutions (기관계) it
+  shows the net amount (million won) and shares, the streak of net buying or
+  selling sessions, the 5 and 20 session totals, and a BUY SURGE or SELL SURGE
+  when the latest session is 3 times (`--surge`) the average size of the 20
+  (`--window`) before it. Both buying on the same day is called out (쌍끌이).
+  Today's flow is final only after the close.
+- **insiders** reads OpenDART (`DART_API_KEY`, else `OPENDART_API_KEY`):
+  `elestock.json` (임원·주요주주 특정증권등 소유상황보고서) and `majorstock.json`
+  (5 % 대량보유상황보고서). Each row: who and their role, BUY (holding up) or
+  SELL (holding down), the change in shares, the holding after it, the report
+  date and the DART link. `--new` remembers what it showed in
+  `trader/state/krx-insiders.json` (the first run shows the last 30 days).
+- **Say the delay, every time.** An executive or major-holder report is due
+  within 5 business days of the change; a 5 % report within 5 business days,
+  or for the short form by the 10th of the next month. OpenDART gives the
+  report date, not the trade date: say "reported on", never "bought on".
+- **A rise is not a purchase.** Grants, conversions, gifts and inheritance
+  raise a holding too. Open the filing for the reason before calling it a buy.
+- **Flow is not a signal by itself.** Foreign and institutional buying is
+  public and already in the price by the time anyone reads it.
+
+If the user wants to act on any of it, the same long way: `/trader-scanner`
+and `/trader-entry` decide whether there is a trade today, `/trader-budget`
+sizes it, `/trader-risk` checks it, and `/trader-broker` places it only after
+the user types yes for that exact order.
+
 ## Safety
 
 - Education and tooling, not financial advice. Nothing in this pack is a
@@ -156,3 +201,6 @@ does not click it or automate it. The route:
 - Congressional trades are PUBLIC disclosures filed up to 45 days after the
   trade (STOCK Act). This skill reads them fast; it has no inside
   information, and it says so.
+- KRX insider and 5 % reports are PUBLIC disclosures filed days after the
+  change (공시 지연), and investor flow is yesterday's. Not inside information,
+  not investment advice (투자 조언이 아닙니다).
