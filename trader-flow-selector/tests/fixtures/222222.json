@@ -1,0 +1,181 @@
+{
+ "code": "222222",
+ "name": "WATCH SAMPLE",
+ "bars": [
+  {
+   "date": "2026-11-02",
+   "close": 9950,
+   "high": 10050,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-03",
+   "close": 10058,
+   "high": 10159,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-04",
+   "close": 9966,
+   "high": 10066,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-05",
+   "close": 10074,
+   "high": 10175,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-06",
+   "close": 9982,
+   "high": 10082,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-09",
+   "close": 10090,
+   "high": 10191,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-10",
+   "close": 9998,
+   "high": 10098,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-11",
+   "close": 10106,
+   "high": 10207,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-12",
+   "close": 10014,
+   "high": 10114,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-13",
+   "close": 10122,
+   "high": 10223,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-16",
+   "close": 10030,
+   "high": 10130,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-17",
+   "close": 10138,
+   "high": 10239,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-18",
+   "close": 10046,
+   "high": 10146,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-19",
+   "close": 10154,
+   "high": 10256,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-20",
+   "close": 10062,
+   "high": 10163,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-23",
+   "close": 10170,
+   "high": 10272,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-24",
+   "close": 10078,
+   "high": 10179,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-25",
+   "close": 10186,
+   "high": 10288,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-26",
+   "close": 10094,
+   "high": 10195,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-27",
+   "close": 10202,
+   "high": 10304,
+   "foreign": 30,
+   "institution": -10
+  },
+  {
+   "date": "2026-11-30",
+   "close": 10110,
+   "high": 10211,
+   "foreign": -10,
+   "institution": -5
+  },
+  {
+   "date": "2026-12-01",
+   "close": 10218,
+   "high": 10320,
+   "foreign": 20,
+   "institution": -5
+  },
+  {
+   "date": "2026-12-02",
+   "close": 10126,
+   "high": 10227,
+   "foreign": -5,
+   "institution": -5
+  },
+  {
+   "date": "2026-12-03",
+   "close": 10234,
+   "high": 10336,
+   "foreign": 15,
+   "institution": -5
+  },
+  {
+   "date": "2026-12-04",
+   "close": 10142,
+   "high": 10243,
+   "foreign": -10,
+   "institution": -5
+  }
+ ]
+}

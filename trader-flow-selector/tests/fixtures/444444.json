@@ -1,0 +1,181 @@
+{
+ "code": "444444",
+ "name": "OVEREXTENDED SAMPLE",
+ "bars": [
+  {
+   "date": "2026-11-02",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-03",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-04",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-05",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-06",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-09",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-10",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-11",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-12",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-13",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-16",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-17",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-18",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-19",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-20",
+   "close": 10000,
+   "high": 10100,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-23",
+   "close": 10250,
+   "high": 10352,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-24",
+   "close": 10500,
+   "high": 10605,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-25",
+   "close": 10750,
+   "high": 10858,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-26",
+   "close": 11000,
+   "high": 11110,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-27",
+   "close": 11250,
+   "high": 11362,
+   "foreign": 100,
+   "institution": 50
+  },
+  {
+   "date": "2026-11-30",
+   "close": 11500,
+   "high": 11615,
+   "foreign": 50,
+   "institution": 20
+  },
+  {
+   "date": "2026-12-01",
+   "close": 11750,
+   "high": 11868,
+   "foreign": -30,
+   "institution": 10
+  },
+  {
+   "date": "2026-12-02",
+   "close": 12000,
+   "high": 12120,
+   "foreign": 80,
+   "institution": -10
+  },
+  {
+   "date": "2026-12-03",
+   "close": 12250,
+   "high": 12372,
+   "foreign": 60,
+   "institution": 40
+  },
+  {
+   "date": "2026-12-04",
+   "close": 12500,
+   "high": 12625,
+   "foreign": 90,
+   "institution": 30
+  }
+ ]
+}

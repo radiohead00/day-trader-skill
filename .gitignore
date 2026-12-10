@@ -4,3 +4,4 @@
 trader/*.json
 !trader/example_*.json
 __pycache__/
+trader/state/
